@@ -23,6 +23,19 @@ API_EXPLAIN_NEWS_ENDPOINT = f"{API_URL_NEWS}/explain_news"
 API_HEALTH_ENDPOINT = f"{API_URL_NEWS}/health"
 API_TIMEOUT_SECONDS = int(float(os.getenv("API_TIMEOUT", "10")))
 
+BOT_API_KEY = os.getenv("BOT_API_KEY", "")
+
+
+def build_api_headers(user_id: int | None = None) -> dict[str, str]:
+    """Create authenticated headers for bot-to-backend requests."""
+    if not BOT_API_KEY.strip():
+        raise ValueError("BOT_API_KEY is required for authenticated backend requests")
+
+    headers = {"Authorization": f"Bearer {BOT_API_KEY.strip()}"}
+    if user_id is not None:
+        headers["X-User-ID"] = str(user_id)
+    return headers
+
 # ============================================================================
 # AI MODEL CONFIGURATION
 # ============================================================================
