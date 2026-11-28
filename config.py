@@ -92,6 +92,7 @@ API_TIMEOUT_SECONDS = int(float(os.getenv("API_TIMEOUT", "10")))
 BOT_API_KEY = os.getenv("BOT_API_KEY", "")
 USER_ID_SIGNING_SECRET = os.getenv("USER_ID_SIGNING_SECRET", "").strip()
 _CONFIG_SECRET_PLACEHOLDERS = {
+    "замени_на_ключ_из_mistral",
     "replace_with_your_telegram_bot_token",
     "replace_with_your_gemini_api_key",
     "replace_with_a_long_random_admin_token",
@@ -101,6 +102,7 @@ _CONFIG_SECRET_PLACEHOLDERS = {
     "admin_token_change_this_to_secure_random_token_in_production",
     "your_telegram_bot_token_here",
     "your_gemini_api_key_here",
+    "your_deepseek_api_key_here",
     "your_api_key_here",
     "your_new_key_here",
     "your_api_key",
@@ -118,6 +120,7 @@ def _is_configured_secret(value: str | None) -> bool:
 # AI MODEL CONFIGURATION
 # ============================================================================
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "true").strip().lower() == "true"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "30"))
@@ -310,11 +313,12 @@ def validate_config(require_bot: bool = True):
         _is_configured_secret(AI_PROVIDERS["groq"].get("api_key", "")),
         _is_configured_secret(AI_PROVIDERS["mistral"].get("api_key", "")),
         _is_configured_secret(GEMINI_API_KEY),
+        _is_configured_secret(DEEPSEEK_API_KEY),
         OLLAMA_ENABLED,
     ])
     
     if providers_configured == 0:
-        errors.append("❌ Ни один AI провайдер не настроен (требуется Ollama или GROQ_API_KEY, MISTRAL_API_KEY, GEMINI_API_KEY)")
+        errors.append("❌ Ни один AI провайдер не настроен (требуется Ollama или GROQ_API_KEY, MISTRAL_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY)")
     
     # HTTPS CHECK for remote APIs
     if require_bot:
@@ -369,8 +373,6 @@ def validate_config(require_bot: bool = True):
 if __name__ == "__main__":
     print("✅ Конфигурация загружена успешно")
     print(f"📍 Окружение: {ENVIRONMENT}")
-    print(f"🤖 Telegram Bot: {TELEGRAM_BOT_TOKEN[:10]}...")
-    print(f"🔑 Gemini API: {GEMINI_API_KEY[:10]}...")
     print(f"📊 Database: {DATABASE_PATH}")
     print(f"💾 Cache: {'✅ Включен' if CACHE_ENABLED else '❌ Отключен'}")
     print(f"🔴 Redis: {'✅ Включен' if REDIS_ENABLED else '❌ Отключен'}")

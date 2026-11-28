@@ -17,6 +17,7 @@ import logging
 from typing import Optional, List, Dict, Tuple, Union
 import os
 from dotenv import load_dotenv
+from config import _is_configured_secret
 import time
 from datetime import datetime
 from collections import defaultdict
@@ -1409,7 +1410,7 @@ def get_ai_response_sync(
         logger.debug("ℹ️  OLLAMA_ENABLED=false, пропускаем локальную LLM")
     
     # ==================== ПОПЫТКА 1: GROQ ====================
-    if GROQ_API_KEY:
+    if _is_configured_secret(GROQ_API_KEY):
         provider_start = time.time()
         logger.info(f"🔄 Groq (облачная): Получаем ответ...")
         try:
@@ -1475,7 +1476,7 @@ def get_ai_response_sync(
         logger.warning("⚠️  GROQ_API_KEY не установлен")
     
     # ==================== ПОПЫТКА 2: MISTRAL ====================
-    if MISTRAL_API_KEY and MISTRAL_API_KEY != "ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL":
+    if _is_configured_secret(MISTRAL_API_KEY):
         provider_start = time.time()
         logger.info(f"🔄 Mistral: Получаем ответ (fallback 1)...")
         try:
@@ -1538,7 +1539,7 @@ def get_ai_response_sync(
         logger.debug("⏭️  Mistral: Пропущен (ключ не установлен)")
     
     # ==================== ПОПЫТКА 3: GEMINI ====================
-    if GEMINI_API_KEY:
+    if _is_configured_secret(GEMINI_API_KEY):
         provider_start = time.time()
         logger.info(f"🔄 Gemini: Получаем ответ (fallback 2)...")
         try:
@@ -1603,9 +1604,9 @@ def get_ai_response_sync(
     
     # ==================== ВСЕ ПРОВАЙДЕРЫ НЕДОСТУПНЫ ====================
     logger.error(f"❌ ВСЕ ПРОВАЙДЕРЫ НЕДОСТУПНЫ!")
-    logger.error(f"   Groq: {'✅' if GROQ_API_KEY else '❌'}")
-    logger.error(f"   Mistral: {'✅' if MISTRAL_API_KEY and MISTRAL_API_KEY != 'ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL' else '❌'}")
-    logger.error(f"   Gemini: {'✅' if GEMINI_API_KEY else '❌'}")
+    logger.error(f"   Groq: {'✅' if _is_configured_secret(GROQ_API_KEY) else '❌'}")
+    logger.error(f"   Mistral: {'✅' if _is_configured_secret(MISTRAL_API_KEY) else '❌'}")
+    logger.error(f"   Gemini: {'✅' if _is_configured_secret(GEMINI_API_KEY) else '❌'}")
     return (None, None) if return_provider else None
 
 

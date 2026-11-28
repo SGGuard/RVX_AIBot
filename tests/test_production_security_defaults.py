@@ -8,6 +8,34 @@ import pytest
 import config
 
 
+def test_config_main_does_not_print_secret_values():
+    """Running config.py must never expose API or bot token values."""
+    config_path = Path(config.__file__).resolve()
+    secrets = {
+        "TELEGRAM_BOT_TOKEN": "not-a-real-telegram-token",
+        "GEMINI_API_KEY": "not-a-real-gemini-key",
+    }
+
+    env = os.environ.copy()
+    env.update(secrets)
+
+    result = subprocess.run(
+        [sys.executable, str(config_path)],
+        cwd=config_path.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    output = result.stdout + result.stderr
+
+    for secret in secrets.values():
+        assert secret not in output
+
+
 @pytest.mark.parametrize(
     "admin_token",
     [
@@ -96,6 +124,7 @@ for path in ("/docs", "/redoc", "/openapi.json"):
 @pytest.mark.parametrize(
     "placeholder",
     [
+        "ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL",
         "replace_with_your_telegram_bot_token",
         "replace_with_your_gemini_api_key",
         "replace_with_a_long_random_admin_token",
@@ -137,6 +166,7 @@ def test_build_api_headers_rejects_placeholder_signing_secret(monkeypatch):
 
 
 def test_config_accepts_ollama_without_cloud_providers(monkeypatch):
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "")
     monkeypatch.setattr(config, "ENVIRONMENT", "development")
     monkeypatch.setattr(config, "OLLAMA_ENABLED", True)
     monkeypatch.setattr(config, "GEMINI_API_KEY", "")
@@ -153,7 +183,25 @@ def test_config_accepts_ollama_without_cloud_providers(monkeypatch):
     assert config.validate_config(require_bot=False) is True
 
 
+def test_config_accepts_deepseek_without_other_providers(monkeypatch):
+    monkeypatch.setattr(config, "ENVIRONMENT", "development")
+    monkeypatch.setattr(config, "OLLAMA_ENABLED", False)
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "test-deepseek-api-key")
+    monkeypatch.setattr(
+        config, "AI_PROVIDERS",
+        {
+            "groq": {"api_key": ""},
+            "mistral": {"api_key": ""},
+            "gemini": {"api_key": ""},
+        },
+    )
+
+    assert config.validate_config(require_bot=False) is True
+
+
 def test_config_rejects_missing_providers_when_ollama_disabled(monkeypatch):
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "")
     monkeypatch.setattr(config, "ENVIRONMENT", "development")
     monkeypatch.setattr(config, "OLLAMA_ENABLED", False)
     monkeypatch.setattr(config, "GEMINI_API_KEY", "")
