@@ -755,6 +755,69 @@ class TestHealthCheckProviderAvailability:
         assert health.gemini_available is False
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("provider", "api_key", "enabled", "expected_status"),
+        [
+            ("groq", "test-groq-key", True, "healthy"),
+            ("mistral", "test-mistral-key", True, "healthy"),
+            ("groq", "your_api_key_here", True, "degraded"),
+            ("mistral", "ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL", True, "degraded"),
+            ("groq", "test-groq-key", False, "degraded"),
+        ],
+    )
+    async def test_cloud_provider_health_configuration(
+        self, monkeypatch, provider, api_key, enabled, expected_status
+    ):
+        import api_server
+
+        monkeypatch.setattr(api_server, "get_ollama_client", lambda: None)
+        monkeypatch.setattr(api_server, "deepseek_client", None)
+        monkeypatch.setattr(api_server, "client", None)
+        monkeypatch.setattr(
+            api_server,
+            "AI_PROVIDERS",
+            {
+                provider: {
+                    "enabled": enabled,
+                    "api_key": api_key,
+                }
+            },
+        )
+
+        health = await api_server.health_check()
+
+        assert health.status == expected_status
+        assert health.gemini_available is False
+
+    @pytest.mark.asyncio
+    async def test_one_configured_cloud_provider_is_enough(self, monkeypatch):
+        import api_server
+
+        monkeypatch.setattr(api_server, "get_ollama_client", lambda: None)
+        monkeypatch.setattr(api_server, "deepseek_client", None)
+        monkeypatch.setattr(api_server, "client", None)
+        monkeypatch.setattr(
+            api_server,
+            "AI_PROVIDERS",
+            {
+                "groq": {
+                    "enabled": True,
+                    "api_key": "your_api_key_here",
+                },
+                "mistral": {
+                    "enabled": True,
+                    "api_key": "test-mistral-key",
+                },
+            },
+        )
+
+        health = await api_server.health_check()
+
+        assert health.status == "healthy"
+        assert health.gemini_available is False
+
+
 # ============================================================================
 # EXPLAIN NEWS: PROVIDER REPORTING AND RESPONSE LENGTH
 # ============================================================================

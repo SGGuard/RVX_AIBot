@@ -446,6 +446,38 @@ def test_ollama_sync_adapter_without_running_event_loop():
     mock_client.generate.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("provider", "placeholder"),
+    [
+        ("groq", "your_api_key_here"),
+        ("mistral", "ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL"),
+        ("gemini", "your_gemini_api_key_here"),
+    ],
+)
+def test_cloud_provider_skips_placeholder_key(monkeypatch, provider, placeholder):
+    """Cloud providers must skip example placeholder API keys."""
+    import ai_dialogue
+
+    monkeypatch.setattr(ai_dialogue, "OLLAMA_ENABLED", False)
+    monkeypatch.setattr(ai_dialogue, "GROQ_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, "MISTRAL_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, f"{provider.upper()}_API_KEY", placeholder)
+
+    mock_http_client = MagicMock()
+    monkeypatch.setattr(
+        ai_dialogue.httpx,
+        "Client",
+        MagicMock(return_value=mock_http_client),
+    )
+    monkeypatch.setattr(ai_dialogue, "update_metrics", Mock())
+
+    response = get_ai_response_sync("Explain blockchain")
+
+    assert response is None
+    mock_http_client.__enter__.return_value.post.assert_not_called()
+
+
 # ============================================================================
 # TEST PROVIDER RETURN VALUES
 # ============================================================================
