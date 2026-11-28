@@ -27,3 +27,20 @@ id = "curl-auth-header"
         '''(?i)your_bot_api_key''',
         '''admin_token_change_this_to_secure_random_token_in_production'''
     ]
+
+[[rules]]
+id = "generic-api-key"
+
+    [[rules.allowlists]]
+    description = "Ignore the historical test-only Telegram token placeholder in commit 2405831"
+    condition = "AND"
+    commits = [
+        "2405831d1b741be1af875a0c0a27c0bb93dd0c9a"
+    ]
+    paths = [
+        '''(^|/)tests/test_production_security_defaults\.py$'''
+    ]
+    regexTarget = "line"
+    regexes = [
+        '''"TELEGRAM_BOT_TOKEN"'''
+    ]
