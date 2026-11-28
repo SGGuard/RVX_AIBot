@@ -32,7 +32,8 @@ async def test_lifespan_skips_cloud_clients_for_placeholder_keys(monkeypatch):
     monkeypatch.setattr(config, "GEMINI_API_KEY", "your_gemini_api_key_here")
     monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "your_deepseek_api_key_here")
     monkeypatch.setattr(
-        config, "AI_PROVIDERS",
+        config,
+        "AI_PROVIDERS",
         {
             "groq": {"api_key": "test-groq-api-key"},
             "mistral": {"api_key": ""},
