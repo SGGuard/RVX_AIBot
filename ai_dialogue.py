@@ -323,6 +323,44 @@ def update_metrics(provider: str, success: bool, response_time: float, error_typ
     dialogue_metrics["last_updated"] = datetime.now().isoformat()
 
 
+def _record_ai_request_event(
+    user_id: Optional[int],
+    request_start_time: float,
+    outcome: str,
+    provider: str,
+) -> None:
+    """Persist one request and exactly one terminal outcome for dashboard analytics.
+
+    Analytics writes are best-effort: a tracking failure must never break an AI reply.
+    """
+    try:
+        from event_tracker import Event, EventType, get_tracker
+
+        duration = max(time.time() - request_start_time, 0.0)
+        request_timestamp = datetime.fromtimestamp(request_start_time).isoformat()
+        tracker = get_tracker()
+        tracker.track(Event(
+            event_type=EventType.AI_REQUEST,
+            user_id=user_id,
+            timestamp=request_timestamp,
+            data={"duration": duration, "provider": provider},
+        ))
+
+        terminal_types = {
+            "success": EventType.AI_SUCCESS,
+            "error": EventType.AI_ERROR,
+            "timeout": EventType.AI_TIMEOUT,
+        }
+        terminal_type = terminal_types.get(outcome, EventType.AI_ERROR)
+        tracker.track(Event(
+            event_type=terminal_type,
+            user_id=user_id,
+            data={"provider": provider},
+        ))
+    except Exception:
+        logger.exception("Failed to persist AI lifecycle analytics")
+
+
 def get_metrics_summary() -> Dict:
     """Возвращает сводку метрик."""
     summary = {
@@ -1286,6 +1324,7 @@ def get_ai_response_sync(
     
     context_history = context_history or []
     request_start_time = time.time()
+    timeout_occurred = False
     
     # ✅ БЕЗОПАСНОСТЬ: Проверка rate limit перед запросом к AI
     if user_id is not None:
@@ -1389,6 +1428,7 @@ def get_ai_response_sync(
                     update_metrics("ollama", True, provider_time)
                     logger.info(f"✅ Ollama OK ({len(ai_response)} символов, {provider_time:.2f}s)")
                     logger.info(f"   ⚡ БЕЗ интернета! Работает локально на qwen2.5")
+                    _record_ai_request_event(user_id, request_start_time, "success", "ollama")
                     return ai_response
                 else:
                     logger.warning(f"⚠️  Ollama: пустой ответ")
@@ -1399,6 +1439,8 @@ def get_ai_response_sync(
                     
         except Exception as e:
             provider_time = time.time() - provider_start
+            if isinstance(e, (TimeoutError, asyncio.TimeoutError)) or "timeout" in type(e).__name__.lower():
+                timeout_occurred = True
             logger.warning(f"❌ Ollama ошибка: {type(e).__name__}: {str(e)[:100]}")
             update_metrics("ollama", False, provider_time)
     else:
@@ -1448,6 +1490,7 @@ def get_ai_response_sync(
                             
                             update_metrics("groq", True, provider_time)
                             logger.info(f"✅ Groq OK ({len(ai_response)} символов, {provider_time:.2f}s)")
+                            _record_ai_request_event(user_id, request_start_time, "success", "groq")
                             return ai_response
                         else:
                             logger.warning(f"⚠️  Groq: пустой ответ")
@@ -1460,6 +1503,7 @@ def get_ai_response_sync(
                     update_metrics("groq", False, provider_time)
                     
         except httpx.TimeoutException:
+            timeout_occurred = True
             provider_time = time.time() - provider_start
             logger.warning(f"⏱️  Groq: Timeout ({provider_time:.2f}s)")
             update_metrics("groq", False, provider_time, error_type="timeout")
@@ -1514,6 +1558,7 @@ def get_ai_response_sync(
                             
                             update_metrics("mistral", True, provider_time)
                             logger.info(f"✅ Mistral OK ({len(ai_response)} символов, {provider_time:.2f}s)")
+                            _record_ai_request_event(user_id, request_start_time, "success", "mistral")
                             return ai_response
                         else:
                             logger.warning(f"⚠️  Mistral: пустой ответ")
@@ -1523,6 +1568,7 @@ def get_ai_response_sync(
                     update_metrics("mistral", False, provider_time)
                     
         except httpx.TimeoutException:
+            timeout_occurred = True
             provider_time = time.time() - provider_start
             logger.warning(f"⏱️  Mistral: Timeout")
             update_metrics("mistral", False, provider_time, error_type="timeout")
@@ -1578,6 +1624,7 @@ def get_ai_response_sync(
                             
                             update_metrics("gemini", True, provider_time)
                             logger.info(f"✅ Gemini OK ({len(ai_response)} символов, {provider_time:.2f}s)")
+                            _record_ai_request_event(user_id, request_start_time, "success", "gemini")
                             return ai_response
                         else:
                             logger.warning(f"⚠️  Gemini: пустой ответ")
@@ -1587,6 +1634,7 @@ def get_ai_response_sync(
                     update_metrics("gemini", False, provider_time)
                     
         except httpx.TimeoutException:
+            timeout_occurred = True
             provider_time = time.time() - provider_start
             logger.warning(f"⏱️  Gemini: Timeout")
             update_metrics("gemini", False, provider_time, error_type="timeout")
@@ -1602,6 +1650,12 @@ def get_ai_response_sync(
     logger.error(f"   Groq: {'✅' if GROQ_API_KEY else '❌'}")
     logger.error(f"   Mistral: {'✅' if MISTRAL_API_KEY and MISTRAL_API_KEY != 'ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL' else '❌'}")
     logger.error(f"   Gemini: {'✅' if GEMINI_API_KEY else '❌'}")
+    _record_ai_request_event(
+        user_id,
+        request_start_time,
+        "timeout" if timeout_occurred else "error",
+        "none",
+    )
     return None
 
 
