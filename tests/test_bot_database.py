@@ -555,7 +555,7 @@ def test_dashboard_retention_uses_tracker_database_and_timestamp(tmp_path):
         "active_1h": 1,
         "active_24h": 2,
         "active_7d": 3,
-        "retention_24h": 66.67,
+        "active_24h_share_of_7d": 66.67,
     }
 
 
