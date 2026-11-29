@@ -56,10 +56,7 @@ def test_teaching_fallback_chain_records_one_logical_ai_request(
         teacher,
         "teach_lesson_via_groq",
         lambda topic, difficulty: _async_result(
-            {
-                "lesson_title": "Test lesson",
-                "ai_provider": "groq",
-            }
+            {"lesson_title": "Test lesson", "ai_provider": "groq"}
         ),
     )
 
