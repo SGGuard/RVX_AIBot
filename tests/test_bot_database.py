@@ -425,7 +425,6 @@ class TestDatabaseOperations:
 
 
 
-
 def _event(event_type, user_id, when=None, data=None):
     return Event(
         event_type=event_type,
