@@ -79,13 +79,19 @@ def test_teaching_gemini_fallback_is_not_counted_as_ai_success(
         lambda topic: [],
     )
     monkeypatch.setattr(
-        teacher, "teach_lesson_via_groq", lambda *args: _async_result(None)
+        teacher,
+        "teach_lesson_via_groq",
+        lambda *args: _async_result(None),
     )
     monkeypatch.setattr(
-        teacher, "teach_lesson_via_mistral", lambda *args: _async_result(None)
+        teacher,
+        "teach_lesson_via_mistral",
+        lambda *args: _async_result(None),
     )
     monkeypatch.setattr(
-        teacher, "teach_lesson_via_deepseek", lambda *args: _async_result(None)
+        teacher,
+        "teach_lesson_via_deepseek",
+        lambda *args: _async_result(None),
     )
     monkeypatch.setattr(
         teacher,
