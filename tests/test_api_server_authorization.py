@@ -577,3 +577,36 @@ def test_analyze_image_records_one_gemini_lifecycle(
         "ai_success",
     ]
     assert {event["data"].find("gemini") >= 0 for event in events} == {True}
+
+
+
+@pytest.mark.integration
+def test_explain_news_passes_verified_user_id_to_ai(
+    api_server_module, monkeypatch
+):
+    import ai_dialogue
+
+    captured = {}
+
+    def fake_ai_response(**kwargs):
+        captured.update(kwargs)
+        return "A concise analysis of the supplied market news."
+
+    monkeypatch.setattr(api_server_module, "verify_api_key", lambda request: "valid-key")
+    monkeypatch.setattr(api_server_module, "get_verified_user_id", lambda request: 42)
+    monkeypatch.setattr(api_server_module, "CACHE_ENABLED", False)
+    monkeypatch.setattr(ai_dialogue, "get_ai_response_sync", fake_ai_response)
+
+    response = TestClient(api_server_module.app).post(
+        "/explain_news",
+        headers={"Authorization": "Bearer valid-key"},
+        json={
+            "text_content": (
+                "Bitcoin market update: institutional demand increased and "
+                "trading volume expanded across major exchanges."
+            )
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured["user_id"] == 42
