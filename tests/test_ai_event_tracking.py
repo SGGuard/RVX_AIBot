@@ -145,7 +145,10 @@ def test_embedded_news_analyzer_records_one_request_across_provider_chain(
 ):
     async def fake_groq(text, language="ru"):
         return {
-            "summary_text": "A sufficiently detailed test summary about the cryptocurrency news and its market implications.",
+            "summary_text": (
+                "A sufficiently detailed test summary about the cryptocurrency news "
+                "and its market implications."
+            ),
             "impact_points": ["Market impact"],
         }
 
