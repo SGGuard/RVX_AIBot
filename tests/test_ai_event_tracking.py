@@ -112,9 +112,7 @@ def test_teaching_gemini_fallback_is_not_counted_as_ai_success(
     assert sorted(_event_types(event_store)) == ["ai_error", "ai_request"]
 
 
-def test_teaching_unexpected_provider_exception_records_error(
-    event_store, monkeypatch
-):
+def test_teaching_unexpected_provider_exception_records_error(event_store, monkeypatch):
     import embedded_teacher
 
     monkeypatch.setattr(
