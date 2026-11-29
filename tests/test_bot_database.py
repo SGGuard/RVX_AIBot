@@ -465,9 +465,11 @@ def test_analytics_ai_metrics_use_request_count_as_denominator(tmp_path):
     now = datetime.now()
 
     tracker.track(_event(EventType.AI_REQUEST, 1, now, {"duration": 1.0}))
-    tracker.track(_event(EventType.AI_REQUEST, 2, now, {"duration": 2.0}))
-    tracker.track(_event(EventType.AI_SUCCESS, 1, now, {"duration": 1.0}))
-    tracker.track(_event(EventType.AI_ERROR, 2, now, {"duration": 2.0}))
+    tracker.track(_event(EventType.AI_REQUEST, 2, now, {"duration": 3.0}))
+    # Completion events carry duration too in some callers, but represent the
+    # same requests and must not skew the request-level average.
+    tracker.track(_event(EventType.AI_SUCCESS, 1, now, {"duration": 100.0}))
+    tracker.track(_event(EventType.AI_ERROR, 2, now, {"duration": 200.0}))
 
     metrics = Analytics(tracker).get_ai_performance(hours=1)
 
@@ -475,7 +477,7 @@ def test_analytics_ai_metrics_use_request_count_as_denominator(tmp_path):
     assert metrics["successes"] == 1
     assert metrics["errors"] == 1
     assert metrics["success_rate"] == 50.0
-    assert metrics["avg_duration"] == 1.5
+    assert metrics["avg_duration"] == 2.0
 
 
 def test_dashboard_reads_real_event_type_keys_and_handles_zero_events(tmp_path):
