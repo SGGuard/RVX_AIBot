@@ -16,7 +16,7 @@ import pytest
 import ai_dialogue
 from bot import check_column_exists
 from admin_dashboard import AdminDashboard
-from event_tracker import Event, EventTracker, EventType
+from event_tracker import Analytics, Event, EventTracker, EventType
 
 
 class TestDatabaseSchema:
