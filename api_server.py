@@ -2181,7 +2181,8 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         ai_response = get_ai_response_sync(
             user_message=analysis_prompt,
             context_history=[],  # Анализ новостей - не нужен контекст
-            timeout=15.0
+            timeout=15.0,
+            user_id=user_id if isinstance(user_id, int) else None,
         )
         
         if ai_response:
