@@ -8,11 +8,12 @@
 ✅ Validators для кэша
 """
 
-import pytest
 import sqlite3
-import ai_dialogue
 from datetime import datetime, timedelta
 
+import pytest
+
+import ai_dialogue
 from bot import check_column_exists
 from admin_dashboard import AdminDashboard
 from event_tracker import Analytics, Event, EventTracker, EventType
@@ -569,6 +570,7 @@ def test_dashboard_ai_metrics_do_not_report_fabricated_confidence_values(tmp_pat
         "success_rate": 100.0,
         "average_duration_seconds": 1.25,
     }
+
 
 def test_real_ai_success_records_request_and_success_events(tmp_path, monkeypatch):
     tracker = EventTracker(str(tmp_path / "ai-events.db"))
