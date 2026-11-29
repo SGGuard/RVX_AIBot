@@ -368,6 +368,7 @@ async def teach_lesson(
     затем - API endpoint если встроенный урок не найден.
     Возвращает словарь с уроком или None если ошибка.
     """
+    ai_request_start_time = None
     try:
         topic = topic.lower()
         
@@ -442,7 +443,11 @@ async def teach_lesson(
         # Gemini (fallback 3)
         logger.info(f"💎 Попытка 4: Gemini...")
         gemini_result = await teach_lesson_via_gemini_direct(topic, difficulty_level)
-        if gemini_result and gemini_result.get("lesson_title"):
+        if (
+            gemini_result
+            and gemini_result.get("lesson_title")
+            and not gemini_result.get("is_fallback", False)
+        ):
             logger.info(f"✅ Gemini создал урок!")
             try:
                 from ai_event_tracking import record_ai_lifecycle
@@ -462,7 +467,12 @@ async def teach_lesson(
         
     except Exception as e:
         logger.error(f"❌ Критическая ошибка в teach_lesson: {e}", exc_info=True)
-        return _get_fallback_lesson(topic, difficulty_level)
+        if ai_request_start_time is not None:
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "error", "none")
+            except Exception:
+                logger.exception("AI analytics integration failed")
         return _get_fallback_lesson(topic, difficulty_level)
 
 
