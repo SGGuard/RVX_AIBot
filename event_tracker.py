@@ -268,6 +268,36 @@ class EventTracker:
             ]
             for user_events in journeys.values()
         ]
+
+    def get_active_user_counts(self) -> Dict[str, int]:
+        """Count distinct users active in the last hour, day, and week."""
+        now = datetime.now()
+        cursor = None
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """
+                    SELECT
+                        COUNT(DISTINCT CASE WHEN timestamp >= ? THEN user_id END),
+                        COUNT(DISTINCT CASE WHEN timestamp >= ? THEN user_id END),
+                        COUNT(DISTINCT CASE WHEN timestamp >= ? THEN user_id END)
+                    FROM bot_events
+                    """,
+                    (
+                        (now - timedelta(hours=1)).isoformat(),
+                        (now - timedelta(hours=24)).isoformat(),
+                        (now - timedelta(days=7)).isoformat(),
+                    ),
+                )
+                users_1h, users_24h, users_7d = cursor.fetchone()
+            return {
+                "active_1h": users_1h,
+                "active_24h": users_24h,
+                "active_7d": users_7d,
+            }
+        finally:
+            if cursor is not None:
+                cursor.close()
     
     def cleanup_old_events(self, days: int = 30) -> int:
         """Удалить старые события (оптимизация БД)"""
