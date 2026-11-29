@@ -59,7 +59,13 @@ class AdminDashboard:
                 events_by_type.get("user_analyze", 0) / total_events * 100, 2
             ),
             "quest_engagement": round(
-                (events_by_type.get("user_quest_start", 0) + events_by_type.get("user_quest_complete", 0)) / total_events * 100, 2
+                (
+                    events_by_type.get("user_quest_start", 0)
+                    + events_by_type.get("user_quest_complete", 0)
+                )
+                / total_events
+                * 100,
+                2
             ),
             "feedback_rate": round(
                 (events_by_type.get("user_feedback", 0) + 
@@ -149,7 +155,9 @@ class AdminDashboard:
                 "errors": ai_perf.get("errors", 0),
                 "timeouts": ai_perf.get("timeouts", 0),
                 "success_rate": ai_perf.get("success_rate", 0),
-                "average_duration_seconds": round(ai_perf.get("avg_duration", 0) or 0, 3),
+                "average_duration_seconds": round(
+                    ai_perf.get("avg_duration", 0) or 0, 3
+                ),
             }
         except Exception as e:
             return {"error": str(e)}
@@ -189,31 +197,10 @@ class AdminDashboard:
     def _get_retention_metrics(self, hours: int) -> Dict:
         """Метрики активности за 1 час, 24 часа и 7 дней."""
         try:
-            events = self.tracker.get_events(hours=24 * 7, limit=100000)
-            now = datetime.now()
-            cutoffs = {
-                "active_1h": now - timedelta(hours=1),
-                "active_24h": now - timedelta(hours=24),
-                "active_7d": now - timedelta(days=7),
-            }
-            active_users = {key: set() for key in cutoffs}
-
-            for event in events:
-                user_id = event.get("user_id")
-                timestamp = event.get("timestamp")
-                if user_id is None or not timestamp:
-                    continue
-                try:
-                    event_time = datetime.fromisoformat(timestamp)
-                except (TypeError, ValueError):
-                    continue
-                for key, cutoff in cutoffs.items():
-                    if event_time >= cutoff:
-                        active_users[key].add(user_id)
-
-            users_1h = len(active_users["active_1h"])
-            users_24h = len(active_users["active_24h"])
-            users_7d = len(active_users["active_7d"])
+            active_users = self.tracker.get_active_user_counts()
+            users_1h = active_users["active_1h"]
+            users_24h = active_users["active_24h"]
+            users_7d = active_users["active_7d"]
             return {
                 "active_1h": users_1h,
                 "active_24h": users_24h,
