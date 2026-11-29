@@ -11,6 +11,7 @@ from typing import Optional, Dict, Any, Tuple
 from dotenv import load_dotenv
 import logging
 import asyncio
+import time
 
 load_dotenv()
 logger = logging.getLogger("RVX_TEACHER")
@@ -357,7 +358,8 @@ def convert_topic_name_to_embedded(topic: str) -> str:
 async def teach_lesson(
     topic: str,
     difficulty_level: str = "beginner",
-    user_knowledge_context: Optional[str] = None
+    user_knowledge_context: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Создает интерактивный урок.
@@ -399,12 +401,15 @@ async def teach_lesson(
         # ✅ v0.37.10: НОВАЯ АРХИТЕКТУРА - 4 ИИ напрямую, БЕЗ API
         # Попытаемся 4 ИИ в порядке приоритета: Groq → Mistral → DeepSeek → Gemini
         logger.info(f"🤖 Пытаемся 4 ИИ для создания урока...")
+        ai_request_start_time = time.time()
         
         # Groq (самый быстрый)
         logger.info(f"🚀 Попытка 1: Groq...")
         groq_result = await teach_lesson_via_groq(topic, difficulty_level)
         if groq_result and groq_result.get("lesson_title"):
             logger.info(f"✅ Groq создал урок!")
+            from ai_event_tracking import record_ai_lifecycle
+            record_ai_lifecycle(user_id, ai_request_start_time, "success", "groq")
             return groq_result
         
         # Mistral (fallback 1)
@@ -412,6 +417,8 @@ async def teach_lesson(
         mistral_result = await teach_lesson_via_mistral(topic, difficulty_level)
         if mistral_result and mistral_result.get("lesson_title"):
             logger.info(f"✅ Mistral создал урок!")
+            from ai_event_tracking import record_ai_lifecycle
+            record_ai_lifecycle(user_id, ai_request_start_time, "success", "mistral")
             return mistral_result
         
         # DeepSeek (fallback 2)
@@ -419,6 +426,8 @@ async def teach_lesson(
         deepseek_result = await teach_lesson_via_deepseek(topic, difficulty_level)
         if deepseek_result and deepseek_result.get("lesson_title"):
             logger.info(f"✅ DeepSeek создал урок!")
+            from ai_event_tracking import record_ai_lifecycle
+            record_ai_lifecycle(user_id, ai_request_start_time, "success", "deepseek")
             return deepseek_result
         
         # Gemini (fallback 3)
@@ -426,10 +435,14 @@ async def teach_lesson(
         gemini_result = await teach_lesson_via_gemini_direct(topic, difficulty_level)
         if gemini_result and gemini_result.get("lesson_title"):
             logger.info(f"✅ Gemini создал урок!")
+            from ai_event_tracking import record_ai_lifecycle
+            record_ai_lifecycle(user_id, ai_request_start_time, "success", "gemini")
             return gemini_result
         
         # Если все 4 ИИ не сработали, используем встроенный урок как fallback
         logger.warning(f"⚠️ Все 4 ИИ не сработали, используем встроенный урок")
+        from ai_event_tracking import record_ai_lifecycle
+        record_ai_lifecycle(user_id, ai_request_start_time, "error", "none")
         return _get_fallback_lesson(topic, difficulty_level)
         
     except Exception as e:
