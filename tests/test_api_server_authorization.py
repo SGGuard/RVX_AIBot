@@ -592,7 +592,9 @@ def test_explain_news_passes_verified_user_id_to_ai(
         captured.update(kwargs)
         return "A concise analysis of the supplied market news."
 
-    monkeypatch.setattr(api_server_module, "verify_api_key", lambda request: "valid-key")
+    monkeypatch.setattr(
+        api_server_module, "verify_api_key", lambda request: "valid-key"
+    )
     monkeypatch.setattr(api_server_module, "get_verified_user_id", lambda request: 42)
     monkeypatch.setattr(api_server_module, "CACHE_ENABLED", False)
     monkeypatch.setattr(ai_dialogue, "get_ai_response_sync", fake_ai_response)
