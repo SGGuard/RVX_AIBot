@@ -8492,7 +8492,8 @@ async def _launch_teaching_lesson(update: Update, context: ContextTypes.DEFAULT_
         lesson = await teach_lesson(
             topic=topic,
             difficulty_level=difficulty,
-            user_knowledge_context=None
+            user_knowledge_context=None,
+            user_id=user_id,
         )
         
         if not lesson:
