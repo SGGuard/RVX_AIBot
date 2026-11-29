@@ -3,6 +3,7 @@
 A logical request may involve multiple provider retries or fallbacks, but it emits
 exactly one request event and one terminal outcome event.
 """
+
 import logging
 import time
 from datetime import datetime
