@@ -1,10 +1,10 @@
 import asyncio
 
-import pytest
 
 import ai_event_tracking
 import embedded_news_analyzer
 import teacher
+import time
 from event_tracker import EventTracker
 
 
@@ -20,7 +20,7 @@ def _event_types(tracker):
 
 
 def test_record_ai_lifecycle_writes_one_request_and_one_outcome(event_store):
-    ai_event_tracking.record_ai_lifecycle(123, 1_700_000_000.0, "success", "groq")
+    ai_event_tracking.record_ai_lifecycle(123, time.time() - 1, "success", "groq")
 
     events = event_store.get_events(hours=24, limit=100)
     assert sorted(event["event_type"] for event in events) == [
@@ -38,7 +38,7 @@ def test_record_ai_lifecycle_is_best_effort(monkeypatch):
         raise RuntimeError("analytics database unavailable")
 
     monkeypatch.setattr("event_tracker.get_tracker", fail_tracker)
-    ai_event_tracking.record_ai_lifecycle(123, 1_700_000_000.0, "error", "none")
+    ai_event_tracking.record_ai_lifecycle(123, time.time() - 1, "error", "none")
 
 
 def test_teaching_fallback_chain_records_one_logical_ai_request(
@@ -68,7 +68,7 @@ def _async_result(value):
     async def result():
         return value
 
-    return result
+    return result()
 
 
 def test_embedded_news_analyzer_records_one_request_across_provider_chain(
