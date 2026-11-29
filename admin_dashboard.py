@@ -201,7 +201,7 @@ class AdminDashboard:
                 "active_1h": users_1h,
                 "active_24h": users_24h,
                 "active_7d": users_7d,
-                "retention_24h": round(users_24h / max(users_7d, 1) * 100, 2),
+                "active_24h_share_of_7d": round(users_24h / max(users_7d, 1) * 100, 2),
             }
         except Exception as e:
             return {"error": str(e)}
