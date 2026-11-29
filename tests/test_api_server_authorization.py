@@ -579,7 +579,6 @@ def test_analyze_image_records_one_gemini_lifecycle(
     assert {event["data"].find("gemini") >= 0 for event in events} == {True}
 
 
-
 @pytest.mark.integration
 def test_explain_news_passes_verified_user_id_to_ai(
     api_server_module, monkeypatch
@@ -595,7 +594,9 @@ def test_explain_news_passes_verified_user_id_to_ai(
     monkeypatch.setattr(
         api_server_module, "verify_api_key", lambda request: "valid-key"
     )
-    monkeypatch.setattr(api_server_module, "get_verified_user_id", lambda request: 42)
+    monkeypatch.setattr(
+        api_server_module, "get_verified_user_id", lambda request: 42
+    )
     monkeypatch.setattr(api_server_module, "CACHE_ENABLED", False)
     monkeypatch.setattr(ai_dialogue, "get_ai_response_sync", fake_ai_response)
 
