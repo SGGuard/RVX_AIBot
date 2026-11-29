@@ -161,7 +161,7 @@ class AdminDashboard:
     def _get_feature_usage(self, hours: int) -> Dict:
         """Использование разных фич"""
         stats = self.tracker.get_stats(hours=hours)
-        events_by_type = stats.get("events_by_type", {})
+        events_by_type = stats.get("by_type", {})
         
         features = {
             "learning": {
