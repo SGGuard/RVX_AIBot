@@ -408,8 +408,11 @@ async def teach_lesson(
         groq_result = await teach_lesson_via_groq(topic, difficulty_level)
         if groq_result and groq_result.get("lesson_title"):
             logger.info(f"✅ Groq создал урок!")
-            from ai_event_tracking import record_ai_lifecycle
-            record_ai_lifecycle(user_id, ai_request_start_time, "success", "groq")
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "success", "groq")
+            except Exception:
+                logger.exception("AI analytics integration failed")
             return groq_result
         
         # Mistral (fallback 1)
@@ -417,8 +420,11 @@ async def teach_lesson(
         mistral_result = await teach_lesson_via_mistral(topic, difficulty_level)
         if mistral_result and mistral_result.get("lesson_title"):
             logger.info(f"✅ Mistral создал урок!")
-            from ai_event_tracking import record_ai_lifecycle
-            record_ai_lifecycle(user_id, ai_request_start_time, "success", "mistral")
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "success", "mistral")
+            except Exception:
+                logger.exception("AI analytics integration failed")
             return mistral_result
         
         # DeepSeek (fallback 2)
@@ -426,8 +432,11 @@ async def teach_lesson(
         deepseek_result = await teach_lesson_via_deepseek(topic, difficulty_level)
         if deepseek_result and deepseek_result.get("lesson_title"):
             logger.info(f"✅ DeepSeek создал урок!")
-            from ai_event_tracking import record_ai_lifecycle
-            record_ai_lifecycle(user_id, ai_request_start_time, "success", "deepseek")
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "success", "deepseek")
+            except Exception:
+                logger.exception("AI analytics integration failed")
             return deepseek_result
         
         # Gemini (fallback 3)
@@ -435,14 +444,20 @@ async def teach_lesson(
         gemini_result = await teach_lesson_via_gemini_direct(topic, difficulty_level)
         if gemini_result and gemini_result.get("lesson_title"):
             logger.info(f"✅ Gemini создал урок!")
-            from ai_event_tracking import record_ai_lifecycle
-            record_ai_lifecycle(user_id, ai_request_start_time, "success", "gemini")
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "success", "gemini")
+            except Exception:
+                logger.exception("AI analytics integration failed")
             return gemini_result
         
         # Если все 4 ИИ не сработали, используем встроенный урок как fallback
         logger.warning(f"⚠️ Все 4 ИИ не сработали, используем встроенный урок")
-        from ai_event_tracking import record_ai_lifecycle
-        record_ai_lifecycle(user_id, ai_request_start_time, "error", "none")
+        try:
+            from ai_event_tracking import record_ai_lifecycle
+            record_ai_lifecycle(user_id, ai_request_start_time, "error", "none")
+        except Exception:
+            logger.exception("AI analytics integration failed")
         return _get_fallback_lesson(topic, difficulty_level)
         
     except Exception as e:
