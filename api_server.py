@@ -15,6 +15,7 @@ from typing import Optional, Any, Dict, List, AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
+from config import ENVIRONMENT, OLLAMA_ENABLED, AI_PROVIDERS, DEEPSEEK_API_KEY, GEMINI_API_KEY, _is_configured_secret
 
 # ============================================================================
 # CRITICAL: Prevent API server from running in Railway
@@ -92,23 +93,11 @@ logging.basicConfig(
 logger = logging.getLogger("RVX_API")
 
 load_dotenv()
+
 USER_ID_SIGNING_SECRET = os.getenv("USER_ID_SIGNING_SECRET", "").strip()
 
-# ✅ CRITICAL FIX #3: Validate configuration on API startup
 # =============================================================================
-try:
-    from config import validate_config, ENVIRONMENT
-    validate_config(require_bot=False)
-    logger.info("✅ API Configuration validation PASSED")
-except ValueError as e:
-    logger.critical(f"❌ Configuration validation FAILED: {e}")
-    logger.critical("🛑 API cannot start with invalid configuration. Fix the errors above and retry.")
-    sys.exit(1)
-except Exception as e:
-    logger.error(f"⚠️ Unexpected error during config validation: {e}")
-    # Continue anyway - don't force exit on unexpected errors
 
-# =============================================================================
 # SECURITY UTILITIES (Critical Fix #2: Mask secrets in logs)
 # =============================================================================
 
@@ -124,13 +113,11 @@ def get_error_id() -> str:
     return str(uuid.uuid4())[:8]
 
 # DeepSeek конфигурация (основной AI провайдер)
-DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 DEEPSEEK_TEMPERATURE = float(os.getenv("DEEPSEEK_TEMPERATURE", "0.3"))
 DEEPSEEK_MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "1500"))
 
 # 🎯 OLLAMA конфигурация (локальная LLM без интернета - ПРИОРИТЕТ 1!)
-OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "true").lower() == "true"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "60"))
@@ -138,7 +125,6 @@ OLLAMA_TEMPERATURE = float(os.getenv("OLLAMA_TEMPERATURE", "0.3"))
 OLLAMA_MAX_TOKENS = int(os.getenv("OLLAMA_MAX_TOKENS", "1500"))
 
 # Gemini конфигурация (резервный провайдер)
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MAX_TEXT_LENGTH = int(os.getenv("MAX_TEXT_LENGTH", "4096"))
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "models/gemini-2.5-flash")
 GEMINI_TEMPERATURE = float(os.getenv("GEMINI_TEMPERATURE", "0.3"))
@@ -1406,8 +1392,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from config import validate_config
         validate_config(require_bot=False)
         logger.info("✅ Конфигурация валидна")
-    except Exception as e:
-        logger.warning(f"⚠️ Предупреждение валидации конфигурации: {e}")
+    except ValueError as e:
+        logger.critical(f"❌ Конфигурация API недействительна: {e}")
+        raise
+    except Exception:
+        logger.exception("❌ Непредвиденная ошибка проверки конфигурации API")
+        raise
     
     # Startup
     logger.info("=" * 70)
@@ -1419,14 +1409,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # ====================================================================
     if OLLAMA_ENABLED:
         try:
-            await initialize_ollama(
+            ollama_client = await initialize_ollama(
                 base_url=OLLAMA_BASE_URL,
                 model=OLLAMA_MODEL,
                 timeout=OLLAMA_TIMEOUT
             )
-            logger.info(f"✅ Ollama клиент инициализирован (модель: {OLLAMA_MODEL})")
-            logger.info(f"   URL: {OLLAMA_BASE_URL}")
-            logger.info(f"   ⚡ Ollama будет использоваться в ПРИОРИТЕТЕ перед облачными сервисами!")
+
+            if ollama_client.is_available:
+                logger.info(f"✅ Ollama доступна (модель: {OLLAMA_MODEL})")
+                logger.info(f"   URL: {OLLAMA_BASE_URL}")
+                logger.info("   ⚡ Ollama будет использоваться в приоритете перед облачными сервисами")
+            else:
+                logger.warning(
+                    "⚠️ Клиент Ollama создан, но сервер недоступен: %s",
+                    OLLAMA_BASE_URL
+                )
+                logger.warning("   Проверьте, запущен ли Ollama и доступна ли модель %s", OLLAMA_MODEL)
         except Exception as e:
             logger.warning(f"⚠️ Ошибка инициализации Ollama: {e}")
             logger.warning(f"   Система переключится на облачные провайдеры (Groq/Mistral/Gemini)")
@@ -1434,7 +1432,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("⚠️ OLLAMA_ENABLED=false, используем только облачные провайдеры")
     
     # CRITICAL FIX #1: Инициализируем DeepSeek с asyncio.Lock для потокобезопасности
-    if DEEPSEEK_API_KEY:
+    if _is_configured_secret(DEEPSEEK_API_KEY):
         try:
             async with _deepseek_client_lock:
                 deepseek_client = OpenAI(
@@ -1450,7 +1448,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("⚠️ DEEPSEEK_API_KEY не найден, используем Gemini")
     
     # CRITICAL FIX #1: Инициализируем Gemini с asyncio.Lock для потокобезопасности
-    if GEMINI_API_KEY:
+    if _is_configured_secret(GEMINI_API_KEY):
         try:
             async with _client_lock:
                 client = genai.Client(api_key=GEMINI_API_KEY)
@@ -1863,15 +1861,15 @@ async def health_check() -> HealthResponse:
     System health check endpoint для мониторинга.
     
     Проверяет состояние всех критических компонентов API:
-    - Доступность AI провайдеров (Groq, Mistral, Gemini)
+    - Состояние AI-компонентов (Ollama, DeepSeek, Gemini, Groq, Mistral)
     - Состояние кэша
     - Статистика запросов
     - Uptime сервиса
     
     Returns:
         HealthResponse: Детальный статус сервиса
-            - status: "healthy", "degraded", or "down"
-            - gemini_available: True если хотя бы один провайдер работает
+            - status: "healthy" or "degraded"
+            - gemini_available: True только если клиент Gemini успешно инициализирован
             - requests_total: Всего запросов с момента запуска
             - requests_success: Успешных запросов
             - requests_errors: Ошибок
@@ -1880,9 +1878,7 @@ async def health_check() -> HealthResponse:
             - uptime_seconds: Время работы сервиса
             
     Response Status Codes:
-        200: All systems operational
-        200: At least one AI provider available
-        503: Critical services down
+        200: Health status returned (healthy or degraded)
         
     Usage:
         - Called by Railway monitoring every 10 seconds
@@ -1904,8 +1900,25 @@ async def health_check() -> HealthResponse:
         logger.debug(f"Could not retrieve cache stats: {e}")
         cache_stats = {}
     
+    ollama = get_ollama_client()
+    ollama_available = ollama is not None and ollama.is_available
+
+    cloud_provider_configured = any(
+        provider.get("enabled", False)
+        and _is_configured_secret(provider.get("api_key", ""))
+        for name, provider in AI_PROVIDERS.items()
+        if name in {"groq", "mistral"}
+    )
+
+    ai_ready = (
+        ollama_available
+        or deepseek_client is not None
+        or client is not None
+        or cloud_provider_configured
+    )
+
     health_response = HealthResponse(
-        status="healthy" if client else "degraded",
+        status="healthy" if ai_ready else "degraded",
         gemini_available=client is not None,
         requests_total=request_counter["total"],
         requests_success=request_counter["success"],
@@ -2178,33 +2191,16 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         logger.info(f"🔄 Вызываем ai_dialogue для анализа...")
         
         # Получаем ответ через Groq → Mistral → Gemini
-        ai_response = get_ai_response_sync(
+        ai_response, ai_provider = await run_in_threadpool(
+            get_ai_response_sync,
             user_message=analysis_prompt,
             context_history=[],  # Анализ новостей - не нужен контекст
-            timeout=15.0
+            timeout=15.0,
+            return_provider=True,
         )
         
         if ai_response:
             logger.info(f"✅ Анализ получен: {len(ai_response)} символов ({(datetime.now(timezone.utc) - start_time_request).total_seconds():.2f}s)")
-            
-            # ⚡ HARD LIMIT: Ограничиваем ответ до 400 символов (v0.21.0)
-            MAX_RESPONSE_CHARS = 400
-            original_length = len(ai_response)
-            
-            if len(ai_response) > MAX_RESPONSE_CHARS:
-                # Обрезаем на последнем полном предложении
-                truncated = ai_response[:MAX_RESPONSE_CHARS]
-                last_period = truncated.rfind('.')
-                if last_period > 100:  # Есть хотя бы 100 символов перед точкой
-                    ai_response = ai_response[:last_period + 1]
-                else:
-                    # Обрезаем на последнем пробеле
-                    last_space = truncated.rfind(' ')
-                    if last_space > 0:
-                        ai_response = ai_response[:last_space] + "..."
-                    else:
-                        ai_response = truncated + "..."
-                logger.info(f"✂️ Обрезан с {original_length} до {len(ai_response)} символов (API response truncation)")
             
             # Кэшируем результат (Redis с TTL)
             if CACHE_ENABLED:
@@ -2220,7 +2216,7 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
                 method="POST",
                 status=200,
                 response_time_ms=duration_ms,
-                provider="groq"
+                provider=ai_provider
             )
             
             structured_logger.log_request(
@@ -2229,7 +2225,7 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
                 method="POST",
                 response_time_ms=duration_ms,
                 cache_hit=False,
-                ai_provider="groq",
+                ai_provider=ai_provider,
                 status="success"
             )
             
