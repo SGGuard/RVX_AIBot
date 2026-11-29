@@ -435,10 +435,7 @@ def _event(event_type, user_id, when=None, data=None):
 
 
 def _dashboard(tracker):
-    dashboard = AdminDashboard.__new__(AdminDashboard)
-    dashboard.tracker = tracker
-    dashboard.analytics = Analytics(tracker)
-    return dashboard
+    return AdminDashboard(tracker=tracker)
 
 
 def test_event_tracker_groups_user_journeys_chronologically(tmp_path):
