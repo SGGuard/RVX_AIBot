@@ -424,8 +424,6 @@ class TestDatabaseOperations:
             pass
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--tb=short"])
 
 
 def _event(event_type, user_id, when=None, data=None):
@@ -575,3 +573,5 @@ def test_dashboard_ai_metrics_do_not_report_fabricated_confidence_values(tmp_pat
         "success_rate": 100.0,
         "average_duration_seconds": 1.25,
     }
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "--tb=short"])
