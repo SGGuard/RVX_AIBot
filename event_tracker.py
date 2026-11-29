@@ -358,7 +358,7 @@ class Analytics:
         stats = self.tracker.get_stats(hours)
         
         ai_stats = {item["type"]: item for item in stats.get("ai_stats", [])}
-        
+
         total_ai_requests = ai_stats.get("ai_request", {}).get("count", 0)
         successes = ai_stats.get("ai_success", {}).get("count", 0)
         errors = ai_stats.get("ai_error", {}).get("count", 0)
