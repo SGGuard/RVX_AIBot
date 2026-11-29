@@ -1,10 +1,11 @@
 import asyncio
+import time
 
+import pytest
 
 import ai_event_tracking
 import embedded_news_analyzer
 import teacher
-import time
 from event_tracker import EventTracker
 
 
