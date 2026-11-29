@@ -2181,7 +2181,8 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         ai_response = get_ai_response_sync(
             user_message=analysis_prompt,
             context_history=[],  # Анализ новостей - не нужен контекст
-            timeout=15.0
+            timeout=15.0,
+            user_id=user_id if isinstance(user_id, int) else None,
         )
         
         if ai_response:
@@ -2431,6 +2432,7 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
         ]
         
         # Вызываем Gemini
+        ai_request_start_time = datetime.now(timezone.utc).timestamp()
         logger.info("🤖 Отправляю изображение Gemini для анализа...")
         try:
             response = await call_gemini_with_retry(
@@ -2477,6 +2479,12 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
             if missing_fields:
                 logger.warning(f"⚠️ Пропущены поля в ответе: {missing_fields}")
                 raise ValueError(f"Пропущены поля: {missing_fields}")
+
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "success", "gemini")
+            except Exception:
+                logger.exception("AI analytics integration failed")
             
             # Подготавливаем ответ
             duration_ms = (datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000
@@ -2504,6 +2512,11 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
         except HTTPException:
             raise
         except Exception as e:
+            try:
+                from ai_event_tracking import record_ai_lifecycle
+                record_ai_lifecycle(user_id, ai_request_start_time, "error", "gemini")
+            except Exception:
+                logger.exception("AI analytics integration failed")
             error_id = get_error_id()
             logger.error(f"❌ Ошибка при вызове Gemini [ID: {error_id}]")
             logger.debug(f"Details: {e}", exc_info=True)

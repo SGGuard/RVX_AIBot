@@ -521,3 +521,95 @@ def test_api_documentation_routes_are_development_only(api_server_module):
     assert client.get("/docs").status_code == 200
     assert client.get("/redoc").status_code == 200
     assert client.get("/openapi.json").status_code == 200
+
+
+@pytest.mark.integration
+def test_analyze_image_records_one_gemini_lifecycle(
+    api_server_module, monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from event_tracker import EventTracker
+    import event_tracker
+
+    tracker = EventTracker(str(tmp_path / "api-ai-events.sqlite3"))
+    monkeypatch.setattr(event_tracker, "get_tracker", lambda: tracker)
+    monkeypatch.setattr(
+        api_server_module.api_key_manager,
+        "verify_api_key",
+        lambda api_key: (api_key == "valid-key", None),
+    )
+    monkeypatch.setattr(
+        api_server_module.rate_limiter,
+        "is_allowed",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        api_server_module,
+        "call_gemini_with_retry",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                text=(
+                    '<json>{"summary_text":"A detailed summary of the chart.",'
+                    '"analysis":"The chart shows a clear market structure.",'
+                    '"asset_type":"chart","confidence":0.8,'
+                    '"mentioned_assets":["BTC"]}</json>'
+                )
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        api_server_module.AIQualityValidator,
+        "validate_analysis",
+        staticmethod(lambda _data: SimpleNamespace(score=8.0, issues=[])),
+    )
+
+    response = TestClient(api_server_module.app).post(
+        "/analyze_image",
+        headers={"Authorization": "Bearer valid-key"},
+        json={"image_base64": "dGVzdA=="},
+    )
+
+    assert response.status_code == 200
+    events = tracker.get_events(hours=24, limit=100)
+    assert sorted(event["event_type"] for event in events) == [
+        "ai_request",
+        "ai_success",
+    ]
+    assert {event["data"].find("gemini") >= 0 for event in events} == {True}
+
+
+@pytest.mark.integration
+def test_explain_news_passes_verified_user_id_to_ai(
+    api_server_module, monkeypatch
+):
+    import ai_dialogue
+
+    captured = {}
+
+    def fake_ai_response(**kwargs):
+        captured.update(kwargs)
+        return "A concise analysis of the supplied market news."
+
+    monkeypatch.setattr(
+        api_server_module, "verify_api_key", lambda request: "valid-key"
+    )
+    monkeypatch.setattr(
+        api_server_module, "get_verified_user_id", lambda request: 42
+    )
+    monkeypatch.setattr(api_server_module, "CACHE_ENABLED", False)
+    monkeypatch.setattr(ai_dialogue, "get_ai_response_sync", fake_ai_response)
+
+    response = TestClient(api_server_module.app).post(
+        "/explain_news",
+        headers={"Authorization": "Bearer valid-key"},
+        json={
+            "text_content": (
+                "Bitcoin market update: institutional demand increased and "
+                "trading volume expanded across major exchanges."
+            )
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured["user_id"] == 42
