@@ -67,8 +67,6 @@ def test_teaching_fallback_chain_records_one_logical_ai_request(
     event = event_store.get_events(hours=24, limit=100)[0]
     assert event["user_id"] == 456
 
-
-
 def test_teaching_gemini_fallback_is_not_counted_as_ai_success(
     event_store, monkeypatch
 ):
