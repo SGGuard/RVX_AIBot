@@ -47,14 +47,20 @@ def test_teaching_fallback_chain_records_one_logical_ai_request(
 ):
     import embedded_teacher
 
-    monkeypatch.setattr(embedded_teacher, "get_difficulties_for_topic", lambda topic: [])
+    monkeypatch.setattr(
+        embedded_teacher,
+        "get_difficulties_for_topic",
+        lambda topic: [],
+    )
     monkeypatch.setattr(
         teacher,
         "teach_lesson_via_groq",
-        lambda topic, difficulty: _async_result({
-            "lesson_title": "Test lesson",
-            "ai_provider": "groq",
-        }),
+        lambda topic, difficulty: _async_result(
+            {
+                "lesson_title": "Test lesson",
+                "ai_provider": "groq",
+            }
+        ),
     )
 
     result = asyncio.run(teacher.teach_lesson("crypto_basics", user_id=456))
@@ -84,7 +90,9 @@ def test_embedded_news_analyzer_records_one_request_across_provider_chain(
     monkeypatch.setattr(embedded_news_analyzer, "analyze_with_groq", fake_groq)
 
     result = asyncio.run(
-        embedded_news_analyzer.analyze_news("Bitcoin market news for testing", user_id=789)
+        embedded_news_analyzer.analyze_news(
+            "Bitcoin market news for testing", user_id=789
+        )
     )
 
     assert result["provider"] == "groq"
