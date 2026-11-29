@@ -16,6 +16,7 @@ import json
 import re
 import hashlib
 import asyncio
+import time
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 from pathlib import Path
@@ -449,6 +450,7 @@ async def analyze_news(
             return cached_result
     
     logger.info(f"🔄 Analyzing with fallback chain: {len(clean_text)} chars | User: {user_id}")
+    ai_request_start_time = time.time()
     
     # Try providers in order
     providers = [
@@ -484,6 +486,11 @@ async def analyze_news(
                     }
                 
                 logger.info(f"✅ {provider_name} success in {processing_time:.0f}ms")
+                try:
+                    from ai_event_tracking import record_ai_lifecycle
+                    record_ai_lifecycle(user_id, ai_request_start_time, "success", provider_name.lower())
+                except Exception:
+                    logger.exception("AI analytics integration failed")
                 return response
                 
         except Exception as e:
@@ -492,6 +499,11 @@ async def analyze_news(
     
     # Fallback response when all providers fail
     logger.error("❌ All providers failed, using fallback response")
+    try:
+        from ai_event_tracking import record_ai_lifecycle
+        record_ai_lifecycle(user_id, ai_request_start_time, "error", "none")
+    except Exception:
+        logger.exception("AI analytics integration failed")
     processing_time = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
     fallback = fallback_analysis(clean_text)
     
