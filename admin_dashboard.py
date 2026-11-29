@@ -59,7 +59,7 @@ class AdminDashboard:
                 events_by_type.get("user_analyze", 0) / total_events * 100, 2
             ),
             "quest_engagement": round(
-                events_by_type.get("user_quest_start", 0) + events_by_type.get("user_quest_complete", 0) / total_events * 100, 2
+                (events_by_type.get("user_quest_start", 0) + events_by_type.get("user_quest_complete", 0)) / total_events * 100, 2
             ),
             "feedback_rate": round(
                 (events_by_type.get("user_feedback", 0) + 
@@ -71,7 +71,7 @@ class AdminDashboard:
     def _get_event_breakdown(self, hours: int) -> Dict:
         """Подробный breakdown всех событий"""
         stats = self.tracker.get_stats(hours=hours)
-        events_by_type = stats.get("events_by_type", {})
+        events_by_type = stats.get("by_type", {})
         total = max(stats.get("total_events", 0), 1)
         
         breakdown = {}
