@@ -262,7 +262,10 @@ class EventTracker:
                 journeys.setdefault(user_id, []).append(event)
 
         return [
-            [event["event_type"] for event in sorted(user_events, key=lambda item: item["timestamp"])]
+            [
+                event["event_type"]
+                for event in sorted(user_events, key=lambda item: item["timestamp"])
+            ]
             for user_events in journeys.values()
         ]
     
