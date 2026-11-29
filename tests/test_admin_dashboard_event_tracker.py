@@ -24,8 +24,12 @@ def test_event_tracker_groups_user_journeys_chronologically(tmp_path):
     tracker = EventTracker(str(tmp_path / "events.db"))
     now = datetime.now()
 
-    assert tracker.track(_event(EventType.USER_ANALYZE, 10, now - timedelta(minutes=2)))
-    assert tracker.track(_event(EventType.USER_START, 10, now - timedelta(minutes=3)))
+    assert tracker.track(
+        _event(EventType.USER_ANALYZE, 10, now - timedelta(minutes=2))
+    )
+    assert tracker.track(
+        _event(EventType.USER_START, 10, now - timedelta(minutes=3))
+    )
     assert tracker.track(_event(EventType.USER_HELP, 20, now - timedelta(minutes=1)))
 
     journeys = tracker.get_user_journeys(hours=1)
@@ -109,7 +113,10 @@ def test_dashboard_top_users_and_journeys_use_injected_tracker(tmp_path):
     journey_metrics = dashboard._get_journey_analysis(hours=1)
     assert journey_metrics["total_journeys"] == 2
     assert journey_metrics["average_journey_length"] == 1.5
-    assert journey_metrics["most_common_paths"][0]["path"] == "user_start → user_analyze"
+    assert (
+        journey_metrics["most_common_paths"][0]["path"]
+        == "user_start → user_analyze"
+    )
 
 
 def test_dashboard_retention_uses_tracker_database_and_timestamp(tmp_path):
