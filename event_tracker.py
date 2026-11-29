@@ -368,16 +368,9 @@ class Analytics:
         errors = ai_stats.get("ai_error", {}).get("count", 0)
         timeouts = ai_stats.get("ai_timeout", {}).get("count", 0)
         success_rate = (successes / total_ai_requests * 100) if total_ai_requests else 0
-        durations = [
-            (item["avg_duration"], item["count"])
-            for item in ai_stats.values()
-            if item.get("avg_duration") is not None and item.get("count", 0) > 0
-        ]
-        duration_count = sum(count for _, count in durations)
-        average_duration = (
-            sum(duration * count for duration, count in durations) / duration_count
-            if duration_count else 0
-        )
+        # Duration is recorded on the request event. Completion/error events
+        # describe the same request and must not be counted a second time.
+        average_duration = ai_stats.get("ai_request", {}).get("avg_duration") or 0
         
         return {
             "total_requests": total_ai_requests,
