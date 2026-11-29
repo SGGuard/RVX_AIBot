@@ -329,37 +329,13 @@ def _record_ai_request_event(
     outcome: str,
     provider: str,
 ) -> None:
-    """Persist one request and exactly one terminal outcome for dashboard analytics.
-
-    Analytics writes are best-effort: a tracking failure must never break an AI reply.
-    """
+    """Delegate AI lifecycle persistence to the shared best-effort tracker."""
     try:
-        from event_tracker import Event, EventType, get_tracker
+        from ai_event_tracking import record_ai_lifecycle
 
-        duration = max(time.time() - request_start_time, 0.0)
-        request_timestamp = datetime.fromtimestamp(request_start_time).isoformat()
-        tracker = get_tracker()
-        tracker.track(Event(
-            event_type=EventType.AI_REQUEST,
-            user_id=user_id,
-            timestamp=request_timestamp,
-            data={"duration": duration, "provider": provider},
-        ))
-
-        terminal_types = {
-            "success": EventType.AI_SUCCESS,
-            "error": EventType.AI_ERROR,
-            "timeout": EventType.AI_TIMEOUT,
-        }
-        terminal_type = terminal_types.get(outcome, EventType.AI_ERROR)
-        tracker.track(Event(
-            event_type=terminal_type,
-            user_id=user_id,
-            data={"provider": provider},
-        ))
+        record_ai_lifecycle(user_id, request_start_time, outcome, provider)
     except Exception:
         logger.exception("Failed to persist AI lifecycle analytics")
-
 
 def get_metrics_summary() -> Dict:
     """Возвращает сводку метрик."""
