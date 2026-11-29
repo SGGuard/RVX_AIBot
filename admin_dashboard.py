@@ -175,7 +175,7 @@ class AdminDashboard:
             },
             "quests": {
                 "name": "🎯 Daily Quests",
-                "events": events_by_type.get("user_quest", 0),
+                "events": events_by_type.get("user_quest_start", 0) + events_by_type.get("user_quest_complete", 0),
             },
             "feedback": {
                 "name": "👍 Feedback System",
