@@ -261,12 +261,16 @@ class EventTracker:
             if user_id is not None:
                 journeys.setdefault(user_id, []).append(event)
 
+        ordered_journeys = sorted(
+            journeys.values(),
+            key=lambda user_events: min(event["timestamp"] for event in user_events),
+        )
         return [
             [
                 event["event_type"]
                 for event in sorted(user_events, key=lambda item: item["timestamp"])
             ]
-            for user_events in journeys.values()
+            for user_events in ordered_journeys
         ]
 
     def get_active_user_counts(self) -> Dict[str, int]:
