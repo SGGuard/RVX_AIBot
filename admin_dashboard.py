@@ -49,7 +49,11 @@ class AdminDashboard:
         stats = self.tracker.get_stats(hours=hours)
         events_by_type = stats.get("by_type", {})
         total_events = max(stats.get("total_events", 0), 1)
-        
+        quest_events = (
+            events_by_type.get("user_quest_start", 0)
+            + events_by_type.get("user_quest_complete", 0)
+        )
+
         return {
             "learning_engagement": round(
                 (events_by_type.get("user_education", 0) + 
@@ -58,15 +62,7 @@ class AdminDashboard:
             "analysis_engagement": round(
                 events_by_type.get("user_analyze", 0) / total_events * 100, 2
             ),
-            "quest_engagement": round(
-                (
-                    events_by_type.get("user_quest_start", 0)
-                    + events_by_type.get("user_quest_complete", 0)
-                )
-                / total_events
-                * 100,
-                2
-            ),
+            "quest_engagement": round(quest_events / total_events * 100, 2),
             "feedback_rate": round(
                 (events_by_type.get("user_feedback", 0) + 
                  events_by_type.get("user_clarify", 0)) / 
