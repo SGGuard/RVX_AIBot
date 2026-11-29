@@ -10,6 +10,7 @@
 
 import pytest
 import sqlite3
+import ai_dialogue
 from datetime import datetime, timedelta
 
 from bot import check_column_exists
@@ -571,5 +572,57 @@ def test_dashboard_ai_metrics_do_not_report_fabricated_confidence_values(tmp_pat
         "success_rate": 100.0,
         "average_duration_seconds": 1.25,
     }
+
+def test_real_ai_success_records_request_and_success_events(tmp_path, monkeypatch):
+    tracker = EventTracker(str(tmp_path / "ai-events.db"))
+    monkeypatch.setattr("event_tracker.get_tracker", lambda: tracker)
+    monkeypatch.setattr(ai_dialogue, "check_ai_rate_limit", lambda user_id: (True, 9, ""))
+    monkeypatch.setattr(ai_dialogue, "OLLAMA_ENABLED", True)
+    monkeypatch.setattr(ai_dialogue, "GROQ_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, "MISTRAL_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, "GEMINI_API_KEY", "")
+
+    class FakeOllama:
+        is_available = True
+
+        async def generate(self, **kwargs):
+            return "A useful test response."
+
+    monkeypatch.setattr(ai_dialogue, "get_ollama_client", lambda: FakeOllama())
+
+    response = ai_dialogue.get_ai_response_sync("Test prompt", user_id=987654321)
+
+    assert response == "A useful test response."
+    events = tracker.get_events(hours=1, limit=10)
+    event_types = [event["event_type"] for event in events]
+    assert event_types.count("ai_request") == 1
+    assert event_types.count("ai_success") == 1
+    request_event = next(event for event in events if event["event_type"] == "ai_request")
+    assert request_event["user_id"] == 987654321
+    assert request_event["data"]
+    assert '"provider": "ollama"' in request_event["data"]
+    assert '"duration":' in request_event["data"]
+
+
+def test_ai_total_provider_failure_records_one_error_outcome(tmp_path, monkeypatch):
+    tracker = EventTracker(str(tmp_path / "ai-events.db"))
+    monkeypatch.setattr("event_tracker.get_tracker", lambda: tracker)
+    monkeypatch.setattr(ai_dialogue, "check_ai_rate_limit", lambda user_id: (True, 9, ""))
+    monkeypatch.setattr(ai_dialogue, "OLLAMA_ENABLED", False)
+    monkeypatch.setattr(ai_dialogue, "GROQ_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, "MISTRAL_API_KEY", "")
+    monkeypatch.setattr(ai_dialogue, "GEMINI_API_KEY", "")
+
+    response = ai_dialogue.get_ai_response_sync("Test prompt", user_id=987654322)
+
+    assert response is None
+    events = tracker.get_events(hours=1, limit=10)
+    event_types = [event["event_type"] for event in events]
+    assert event_types.count("ai_request") == 1
+    assert event_types.count("ai_error") == 1
+    assert event_types.count("ai_success") == 0
+    assert event_types.count("ai_timeout") == 0
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
