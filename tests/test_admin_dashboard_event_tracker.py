@@ -24,12 +24,8 @@ def test_event_tracker_groups_user_journeys_chronologically(tmp_path):
     tracker = EventTracker(str(tmp_path / "events.db"))
     now = datetime.now()
 
-    assert tracker.track(
-        _event(EventType.USER_ANALYZE, 10, now - timedelta(minutes=2))
-    )
-    assert tracker.track(
-        _event(EventType.USER_START, 10, now - timedelta(minutes=3))
-    )
+    assert tracker.track(_event(EventType.USER_ANALYZE, 10, now - timedelta(minutes=2)))
+    assert tracker.track(_event(EventType.USER_START, 10, now - timedelta(minutes=3)))
     assert tracker.track(_event(EventType.USER_HELP, 20, now - timedelta(minutes=1)))
 
     journeys = tracker.get_user_journeys(hours=1)
