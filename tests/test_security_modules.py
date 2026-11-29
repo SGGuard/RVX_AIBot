@@ -111,11 +111,12 @@ class TestSecretManager:
     
     def test_sanitize_log_message(self):
         """Test log message sanitization"""
-        message = "REDACTED_STRIPE_TEST_FIXTURE"
+        # Synthetic Stripe test key matching the sanitizer's sk_test_ pattern.
+        message = "sk_test_RVXsyntheticTESTfixture123"
         sanitized = SecretManager.sanitize_log_message(message)
         
-        assert "REDACTED_STRIPE_TEST_FIXTURE" not in sanitized
-        assert "[REDACTED" in sanitized
+        assert message not in sanitized
+        assert "[REDACTED]" in sanitized
     
     def test_generate_secure_token(self):
         """Test secure token generation"""
