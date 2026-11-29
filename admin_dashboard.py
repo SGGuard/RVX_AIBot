@@ -4,15 +4,15 @@
 
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple, Optional
-from event_tracker import get_tracker, get_analytics
+from event_tracker import Analytics, EventTracker, get_tracker
 
 
 class AdminDashboard:
     """Полный admin dashboard для анализа бота"""
     
-    def __init__(self):
-        self.tracker = get_tracker()
-        self.analytics = get_analytics()
+    def __init__(self, tracker: Optional[EventTracker] = None):
+        self.tracker = tracker if tracker is not None else get_tracker()
+        self.analytics = Analytics(self.tracker)
     
     def get_dashboard_metrics(self, hours: int = 24) -> Dict:
         """Получить все метрики для dashboard"""
