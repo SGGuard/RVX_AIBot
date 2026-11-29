@@ -68,6 +68,66 @@ def test_teaching_fallback_chain_records_one_logical_ai_request(
     assert event["user_id"] == 456
 
 
+
+def test_teaching_gemini_fallback_is_not_counted_as_ai_success(
+    event_store, monkeypatch
+):
+    import embedded_teacher
+
+    monkeypatch.setattr(
+        embedded_teacher,
+        "get_difficulties_for_topic",
+        lambda topic: [],
+    )
+    monkeypatch.setattr(teacher, "teach_lesson_via_groq", lambda *args: _async_result(None))
+    monkeypatch.setattr(teacher, "teach_lesson_via_mistral", lambda *args: _async_result(None))
+    monkeypatch.setattr(teacher, "teach_lesson_via_deepseek", lambda *args: _async_result(None))
+    monkeypatch.setattr(
+        teacher,
+        "teach_lesson_via_gemini_direct",
+        lambda *args: _async_result(
+            {"lesson_title": "Embedded fallback", "is_fallback": True}
+        ),
+    )
+    monkeypatch.setattr(
+        teacher,
+        "_get_fallback_lesson",
+        lambda *args: {"lesson_title": "Embedded fallback", "is_fallback": True},
+    )
+
+    result = asyncio.run(teacher.teach_lesson("crypto_basics", user_id=457))
+
+    assert result["is_fallback"] is True
+    assert sorted(_event_types(event_store)) == ["ai_error", "ai_request"]
+
+
+def test_teaching_unexpected_provider_exception_records_error(
+    event_store, monkeypatch
+):
+    import embedded_teacher
+
+    monkeypatch.setattr(
+        embedded_teacher,
+        "get_difficulties_for_topic",
+        lambda topic: [],
+    )
+
+    async def fail_provider(*args):
+        raise RuntimeError("unexpected provider failure")
+
+    monkeypatch.setattr(teacher, "teach_lesson_via_groq", fail_provider)
+    monkeypatch.setattr(
+        teacher,
+        "_get_fallback_lesson",
+        lambda *args: {"lesson_title": "Embedded fallback", "is_fallback": True},
+    )
+
+    result = asyncio.run(teacher.teach_lesson("crypto_basics", user_id=458))
+
+    assert result["is_fallback"] is True
+    assert sorted(_event_types(event_store)) == ["ai_error", "ai_request"]
+
+
 def _async_result(value):
     async def result():
         return value
