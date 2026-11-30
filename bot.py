@@ -12808,7 +12808,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             dialogue_context = None
             # ✅ v0.44: Получаем язык пользователя и передаём в AI
             user_language = get_user_lang(user_id) if user_id else "ru"
-            exploration_response = get_ai_response_sync(
+            exploration_response = await asyncio.to_thread(
+                get_ai_response_sync,
                 exploration_question,
                 dialogue_context,
                 user_id=user_id,
@@ -13907,7 +13908,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             # ✅ Получаем ИИ ответ с rate limiting (передаем user_id для проверки лимитов)
             # ✅ v0.44: Получаем язык пользователя и передаём в AI
             user_language = get_user_lang(user.id) if user.id else "ru"
-            ai_response = get_ai_response_sync(
+            ai_response = await asyncio.to_thread(
+                get_ai_response_sync,
                 user_text,
                 dialogue_context,
                 user_id=user.id,

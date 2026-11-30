@@ -1,3 +1,5 @@
+import asyncio
+import time
 import importlib
 import hashlib
 import hmac
@@ -440,7 +442,9 @@ def test_analyze_image_awaits_async_limiter(api_server_module, monkeypatch):
         lambda api_key: (api_key == "valid-key", None),
     )
     check_rate_limit = AsyncMock(return_value=False)
+    get_retry_after = AsyncMock(return_value=7)
     monkeypatch.setattr(api_server_module.rate_limiter, "is_allowed", check_rate_limit)
+    monkeypatch.setattr(api_server_module.rate_limiter, "get_retry_after", get_retry_after)
 
     response = TestClient(api_server_module.app).post(
         "/analyze_image",
@@ -450,6 +454,7 @@ def test_analyze_image_awaits_async_limiter(api_server_module, monkeypatch):
 
     assert response.status_code == 429
     check_rate_limit.assert_awaited_once()
+    get_retry_after.assert_awaited_once()
 
 
 @pytest.mark.integration
@@ -521,3 +526,212 @@ def test_api_documentation_routes_are_development_only(api_server_module):
     assert client.get("/docs").status_code == 200
     assert client.get("/redoc").status_code == 200
     assert client.get("/openapi.json").status_code == 200
+
+
+@pytest.mark.integration
+def test_analyze_image_returns_retry_after_header(api_server_module, monkeypatch):
+    monkeypatch.setattr(
+        api_server_module.api_key_manager,
+        "verify_api_key",
+        lambda api_key: (api_key == "valid-key", None),
+    )
+    monkeypatch.setattr(
+        api_server_module.rate_limiter,
+        "is_allowed",
+        AsyncMock(return_value=False),
+    )
+    retry_mock = AsyncMock(return_value=37)
+    monkeypatch.setattr(
+        api_server_module.rate_limiter,
+        "get_retry_after",
+        retry_mock,
+    )
+
+    response = TestClient(api_server_module.app).post(
+        "/analyze_image",
+        headers={"Authorization": "Bearer valid-key"},
+        json={"image_base64": "dGVzdA=="},
+    )
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "37"
+    retry_mock.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("remaining_seconds", "expected"),
+    [
+        (0.1, 1),
+        (0.9, 1),
+        (1.0, 1),
+        (3.2, 4),
+    ],
+)
+def test_rate_limiter_retry_after_rounds_up(
+    api_server_module, monkeypatch, remaining_seconds, expected
+):
+    import asyncio
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    fixed_now = api_server_module.datetime(2026, 11, 30, 12, 0, 0)
+    monkeypatch.setattr(
+        api_server_module,
+        "datetime",
+        SimpleNamespace(now=lambda: fixed_now),
+    )
+    monkeypatch.setattr(api_server_module, "_rate_limit_lock", asyncio.Lock())
+
+    ip = "192.0.2.123"
+    oldest_request = (
+        fixed_now
+        - timedelta(seconds=api_server_module.rate_limiter.window_seconds)
+        + timedelta(seconds=remaining_seconds)
+    )
+    monkeypatch.setitem(
+        api_server_module.ip_request_history,
+        ip,
+        [oldest_request],
+    )
+
+    result = asyncio.run(api_server_module.rate_limiter.get_retry_after(ip))
+
+    assert result == expected
+
+
+def test_rate_limiter_retry_after_returns_zero_without_history(
+    api_server_module, monkeypatch
+):
+    import asyncio
+
+    monkeypatch.setattr(api_server_module, "_rate_limit_lock", asyncio.Lock())
+    ip = "192.0.2.124"
+    monkeypatch.delitem(api_server_module.ip_request_history, ip, raising=False)
+
+    result = asyncio.run(api_server_module.rate_limiter.get_retry_after(ip))
+
+    assert result == 0
+
+
+def test_http_exception_handler_preserves_headers(api_server_module):
+    import asyncio
+
+    request = api_server_module.Request({
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/test",
+        "raw_path": b"/test",
+        "query_string": b"",
+        "headers": [],
+        "client": ("testclient", 123),
+        "server": ("testserver", 80),
+    })
+    exception = api_server_module.HTTPException(
+        status_code=429,
+        detail="Rate limited",
+        headers={"Retry-After": "37"},
+    )
+
+    response = asyncio.run(
+        api_server_module.http_exception_handler(request, exception)
+    )
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "37"
+
+
+@pytest.mark.integration
+def test_explain_news_keeps_event_loop_responsive(
+    api_server_module, monkeypatch
+):
+    import ai_dialogue
+
+    ticks = {"count": 0}
+    ai_ticks = {"before": 0, "during": 0}
+    stop = None
+
+    def slow_ai_response(**_kwargs):
+        ai_ticks["before"] = ticks["count"]
+        time.sleep(0.15)
+        ai_ticks["during"] = ticks["count"] - ai_ticks["before"]
+        return "Bitcoin market update: the market remains active."
+
+    monkeypatch.setattr(
+        ai_dialogue,
+        "get_ai_response_sync",
+        slow_ai_response,
+    )
+    monkeypatch.setattr(
+        api_server_module,
+        "verify_api_key",
+        lambda _request: "valid-key",
+    )
+    monkeypatch.setattr(
+        api_server_module,
+        "get_verified_user_id",
+        lambda _request: None,
+    )
+    monkeypatch.setattr(api_server_module, "CACHE_ENABLED", False)
+    monkeypatch.setattr(
+        api_server_module,
+        "record_request",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        api_server_module.structured_logger,
+        "log_request",
+        lambda **_kwargs: None,
+    )
+
+    request = api_server_module.Request({
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/explain_news",
+        "raw_path": b"/explain_news",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", b"Bearer valid-key"),
+        ],
+        "client": ("testclient", 123),
+        "server": ("testserver", 80),
+    })
+    payload = api_server_module.NewsPayload(
+        text_content="Bitcoin market update for testing."
+    )
+
+    async def run_test():
+        nonlocal stop
+        stop = asyncio.Event()
+
+        async def heartbeat():
+            while not stop.is_set():
+                ticks["count"] += 1
+                await asyncio.sleep(0.005)
+
+        heartbeat_task = asyncio.create_task(heartbeat())
+        await asyncio.sleep(0)
+
+        try:
+            response = await api_server_module.explain_news(
+                payload,
+                request,
+            )
+        finally:
+            stop.set()
+            await heartbeat_task
+
+        return response
+
+    response = asyncio.run(run_test())
+
+    assert response.simplified_text.startswith("Bitcoin market update")
+    assert ai_ticks["during"] >= 3, (
+        "Event loop did not remain responsive during the slow AI call: "
+        f"heartbeat ticks={ai_ticks['during']}"
+    )

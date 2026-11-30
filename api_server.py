@@ -1,6 +1,7 @@
 import os
 import sys
 import logging
+import math
 import json
 import re
 import hashlib
@@ -548,7 +549,7 @@ class RateLimiter:
             
             oldest_request = min(ip_request_history[ip])
             retry_time = oldest_request + timedelta(seconds=self.window_seconds)
-            seconds_to_wait = max(0, int((retry_time - datetime.now()).total_seconds()))
+            seconds_to_wait = max(0, math.ceil((retry_time - datetime.now()).total_seconds()))
             return seconds_to_wait
 
 rate_limiter = RateLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW)
@@ -2178,7 +2179,8 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         logger.info(f"🔄 Вызываем ai_dialogue для анализа...")
         
         # Получаем ответ через Groq → Mistral → Gemini
-        ai_response = get_ai_response_sync(
+        ai_response = await run_in_threadpool(
+            get_ai_response_sync,
             user_message=analysis_prompt,
             context_history=[],  # Анализ новостей - не нужен контекст
             timeout=15.0
@@ -2368,9 +2370,11 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
             request_counter["rate_limited"] += 1
             # PHASE 6b: Record rate limit metric
             record_rate_limit("/analyze_image")
+            retry_after = await rate_limiter.get_retry_after(client_ip)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Слишком много запросов. Попробуйте позже."
+                detail="Слишком много запросов. Попробуйте позже.",
+                headers={"Retry-After": str(retry_after)}
             )
         
         # Формируем контент для Gemini Vision API
@@ -3039,7 +3043,8 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
             "simplified_text": f"❌ {exc.detail}",
             "cached": False,
             "processing_time_ms": None
-        }
+        },
+        headers=exc.headers
     )
 
 @app.exception_handler(Exception)

@@ -11,6 +11,7 @@
 """
 
 import os
+import copy
 import logging
 import json
 import re
@@ -440,13 +441,15 @@ async def analyze_news(
         }
     
     # Check cache
-    text_hash = hash_text(clean_text)
+    normalized_language = language.strip().lower()
+    text_hash = hash_text(f"{normalized_language}:{clean_text}")
     if cache:
         cached_result = cache.get(text_hash)
         if cached_result:
             logger.info(f"💾 Cache HIT: {text_hash[:8]}")
-            cached_result["cached"] = True
-            return cached_result
+            cached_response = copy.deepcopy(cached_result)
+            cached_response["cached"] = True
+            return cached_response
     
     logger.info(f"🔄 Analyzing with fallback chain: {len(clean_text)} chars | User: {user_id}")
     
@@ -464,7 +467,7 @@ async def analyze_news(
     for provider_name, provider_func in providers:
         try:
             logger.info(f"↔️ Trying {provider_name}...")
-            result = await provider_func(clean_text, language=language)
+            result = await provider_func(clean_text, language=normalized_language)
             
             if result:
                 processing_time = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
