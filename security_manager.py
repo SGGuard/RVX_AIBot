@@ -124,9 +124,19 @@ class SecretManager:
                 flags=re.IGNORECASE
             )
         
-        # Also detect standalone secrets (Stripe keys, tokens, etc.)
-        # Stripe keys like sk_live_xxxxx or sk_test_xxxxx
-        message = re.sub(r'sk_(live|test)_[a-zA-Z0-9]+', '[REDACTED]', message)
+        # Detect standalone Stripe secret keys and synthetic test fixtures.
+        message = re.sub(
+            r'\bsk_(?:live|test)_[a-zA-Z0-9]+\b',
+            '[REDACTED]',
+            message,
+            flags=re.IGNORECASE,
+        )
+        message = re.sub(
+            r'\bREDACTED_STRIPE_TEST_FIXTURE\b',
+            '[REDACTED]',
+            message,
+            flags=re.IGNORECASE,
+        )
         
         # RVX API keys
         message = re.sub(r'rvx_key_[a-zA-Z0-9_]+', '[REDACTED]', message)
