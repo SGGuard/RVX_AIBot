@@ -1,7 +1,7 @@
 """Quest-related Pydantic schemas."""
 
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 
 
@@ -16,8 +16,7 @@ class QuestSchema(BaseModel):
     required_level: int = Field(default=1, ge=1, le=50)
     completion_criteria: str
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class QuestProgressSchema(BaseModel):
@@ -30,5 +29,4 @@ class QuestProgressSchema(BaseModel):
     progress_percent: float = Field(default=0.0, ge=0.0, le=100.0)
     attempts: int = Field(default=0, ge=0)
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
