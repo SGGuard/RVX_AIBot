@@ -25,17 +25,12 @@ def test_cache_hit_does_not_mutate_original_result():
     cache = {cache_key: original_result}
     original_snapshot = deepcopy(original_result)
 
-    result = asyncio.run(
-        analyzer.analyze_news(news, cache=cache, language="ru")
-    )
+    result = asyncio.run(analyzer.analyze_news(news, cache=cache, language="ru"))
 
     assert result["cached"] is True
     assert result is not original_result
     assert result["impact_points"] is not original_result["impact_points"]
-    assert (
-        result["impact_points"][0]
-        is not original_result["impact_points"][0]
-    )
+    assert result["impact_points"][0] is not original_result["impact_points"][0]
 
     result["impact_points"][0]["details"].append("Изменённая деталь")
     result["impact_points"][0]["title"] = "Изменённый заголовок"
@@ -64,9 +59,7 @@ def test_cache_key_is_separated_by_language(monkeypatch):
     groq_mock = AsyncMock(return_value=ukrainian_result)
     monkeypatch.setattr(analyzer, "analyze_with_groq", groq_mock)
 
-    result = asyncio.run(
-        analyzer.analyze_news(news, cache=cache, language="uk")
-    )
+    result = asyncio.run(analyzer.analyze_news(news, cache=cache, language="uk"))
 
     groq_mock.assert_awaited_once()
     assert result["simplified_text"] == "Український аналіз"
@@ -84,9 +77,7 @@ def test_provider_receives_normalized_language(monkeypatch):
     groq_mock = AsyncMock(return_value=provider_result)
     monkeypatch.setattr(analyzer, "analyze_with_groq", groq_mock)
 
-    result = asyncio.run(
-        analyzer.analyze_news(news, language=" RU ")
-    )
+    result = asyncio.run(analyzer.analyze_news(news, language=" RU "))
 
     groq_mock.assert_awaited_once_with(news, language="ru")
     assert result["simplified_text"] == "Русский анализ"
@@ -107,7 +98,9 @@ def test_ollama_async_generate_runs_from_sync_function(monkeypatch):
     monkeypatch.setattr(dialogue, "update_metrics", lambda *args, **kwargs: None)
     monkeypatch.setattr(dialogue, "clean_hallucinations", lambda text: text)
     monkeypatch.setattr(dialogue, "trim_response_to_limit", lambda text, mode: text)
-    monkeypatch.setattr(dialogue, "add_scam_warning_if_needed", lambda message, text: text)
+    monkeypatch.setattr(
+        dialogue, "add_scam_warning_if_needed", lambda message, text: text
+    )
 
     result = dialogue.get_ai_response_sync("Что такое Bitcoin?")
 
@@ -122,12 +115,16 @@ def test_ollama_failure_falls_back_to_groq_without_network(monkeypatch):
     ollama_client.is_available = True
     ollama_client.generate = AsyncMock(side_effect=RuntimeError("Ollama unavailable"))
 
-    response = type("FakeResponse", (), {
-        "status_code": 200,
-        "json": lambda self: {
-            "choices": [{"message": {"content": "Ответ от Groq"}}]
+    response = type(
+        "FakeResponse",
+        (),
+        {
+            "status_code": 200,
+            "json": lambda self: {
+                "choices": [{"message": {"content": "Ответ от Groq"}}]
+            },
         },
-    })()
+    )()
 
     class FakeHTTPClient:
         def __enter__(self):
@@ -148,7 +145,9 @@ def test_ollama_failure_falls_back_to_groq_without_network(monkeypatch):
     monkeypatch.setattr(dialogue, "update_metrics", lambda *args, **kwargs: None)
     monkeypatch.setattr(dialogue, "clean_hallucinations", lambda text: text)
     monkeypatch.setattr(dialogue, "trim_response_to_limit", lambda text, mode: text)
-    monkeypatch.setattr(dialogue, "add_scam_warning_if_needed", lambda message, text: text)
+    monkeypatch.setattr(
+        dialogue, "add_scam_warning_if_needed", lambda message, text: text
+    )
 
     result = dialogue.get_ai_response_sync("Что такое Bitcoin?")
 
