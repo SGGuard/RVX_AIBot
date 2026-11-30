@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from functools import wraps
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, field_validator, ValidationInfo, ValidationError, Field
+from pydantic import BaseModel, ConfigDict, field_validator, ValidationInfo, ValidationError, Field
 
 # Импорт i18n для мультиязычной поддержки
 try:
@@ -561,8 +561,10 @@ def setup_logger(name: Optional[str] = None, level: int = logging.INFO) -> loggi
     logger = logging.getLogger(name or __name__)
     logger.setLevel(level)
     
-    # Clear existing handlers to avoid duplicates
-    logger.handlers.clear()
+    # Close existing handlers before removing them to prevent resource leaks.
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
     
     # File handler (structured, no emoji)
     file_handler = logging.FileHandler('bot.log', encoding='utf-8')
@@ -592,19 +594,6 @@ def setup_logger(name: Optional[str] = None, level: int = logging.INFO) -> loggi
 
 logger = setup_logger(__name__)
 
-# ✅ CRITICAL FIX #2: Validate configuration on startup
-# =============================================================================
-try:
-    from config import validate_config
-    validate_config()
-    logger.info("✅ Configuration validation PASSED")
-except ValueError as e:
-    logger.critical(f"❌ Configuration validation FAILED: {e}")
-    logger.critical("🛑 Bot cannot start with invalid configuration. Fix the errors above and retry.")
-    sys.exit(1)
-except Exception as e:
-    logger.error(f"⚠️ Unexpected error during config validation: {e}")
-    # Continue anyway - don't force exit on unexpected errors
 
 # =============================================================================
 # PYDANTIC MODELS FOR API RESPONSE VALIDATION (FIX #5: XSS/Injection Protection)
@@ -642,9 +631,10 @@ class APIResponse(BaseModel):
                     raise ValueError("Invalid impact point")
         return v
     
-    class Config:
-        str_strip_whitespace = True
-        max_anystr_length = 10000
+    model_config = ConfigDict(
+        str_strip_whitespace=True,
+        str_max_length=10000,
+    )
 
 # =============================================================================
 # UNIFIED RESPONSE WRAPPER (v0.24.0) - Standardized API responses
@@ -4925,10 +4915,20 @@ class BotMetrics:
 # Global metrics instance
 bot_metrics: BotMetrics = BotMetrics()
 
-def get_cache_key(text: str) -> str:
-    """Генерирует ключ кэша для текста (MD5 hash)."""
-    normalized: str = text.lower().strip()
-    return hashlib.md5(normalized.encode('utf-8'), usedforsecurity=False).hexdigest()
+def get_cache_key(text: str, language: str = "ru") -> str:
+    """Generate a language-aware cache key for news analysis."""
+    normalized_text = text.lower().strip()
+    language_code = language.strip().lower()
+    normalized_language = (
+        "uk"
+        if language_code in ("uk", "ua", "ukr", "ukrainian", "українська")
+        or language_code.startswith("uk-")
+        else "ru"
+    )
+    cache_input = f"{normalized_language}:{normalized_text}"
+    return hashlib.md5(
+        cache_input.encode("utf-8"), usedforsecurity=False
+    ).hexdigest()
 
 # =============================================================================
 # BACKUP SYSTEM (v0.22.0) - Автоматические резервные копии БД
@@ -5219,6 +5219,21 @@ async def call_api_with_retry(news_text: str, user_id: Optional[int] = None, lan
         simplified_text = result.get("simplified_text", "")
         processing_time = result.get("processing_time_ms", 0)
         provider = result.get("provider", "unknown")
+
+        # Fallback is not a successful AI analysis.
+        if provider == "fallback":
+            logger.warning("Анализатор вернул fallback вместо AI-анализа")
+            normalized_language = (
+                "uk" if language.lower().startswith("uk") else "ru"
+            )
+            error_message = (
+                "Повноцінний AI-аналіз тимчасово недоступний. "
+                "Резервна відповідь не є оцінкою впливу новини."
+                if normalized_language == "uk"
+                else "Полноценный AI-анализ временно недоступен. "
+                     "Резервный ответ не является оценкой влияния новости."
+            )
+            return None, processing_time, error_message
         
         if not simplified_text:
             logger.error(f"Анализатор вернул пустой результат")
@@ -8492,7 +8507,8 @@ async def _launch_teaching_lesson(update: Update, context: ContextTypes.DEFAULT_
         lesson = await teach_lesson(
             topic=topic,
             difficulty_level=difficulty,
-            user_knowledge_context=None
+            user_knowledge_context=None,
+            user_id=user_id,
         )
         
         if not lesson:
@@ -12808,7 +12824,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             dialogue_context = None
             # ✅ v0.44: Получаем язык пользователя и передаём в AI
             user_language = get_user_lang(user_id) if user_id else "ru"
-            exploration_response = get_ai_response_sync(
+            exploration_response = await asyncio.to_thread(
+                get_ai_response_sync,
                 exploration_question,
                 dialogue_context,
                 user_id=user_id,
@@ -12901,13 +12918,18 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.answer()  # Убираем loading
             
             await query.edit_message_text(
-                f"📖 <b>ГЛУБЖЕ О:</b> {last_question}\n\n"
+                f"📖 <b>ГЛУБЖЕ О:</b> {html.escape(last_question, quote=False)}\n\n"
                 f"⏳ <i>Подготавливаю развернутый анализ...</i>",
                 parse_mode=ParseMode.HTML
             )
             
-            # Формируем prompt для расширенного анализа
-            # Вопрос может быть типа "📊 Какой масштаб влияния?" - извлекаем текст
+            # Определяем язык пользователя для расширенного анализа.
+            user_language = user.language_code or "ru"
+            user_language = (
+                "uk" if user_language.lower().startswith("uk") else "ru"
+            )
+
+            # Формируем prompt для расширенного анализа.
             question_text = last_question.replace("📊 ", "").replace("📈 ", "").replace("💡 ", "").replace("❓ ", "").replace("🔍 ", "")
             
             # ✅ v0.32.4: Улучшенный prompt без HTML тегов для API
@@ -12923,13 +12945,18 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 f"3. Временные рамки и возможные сценарии\n"
                 f"4. Практические рекомендации\n"
                 f"5. Максимальная конкретность (не общие фразы)\n\n"
-                f"Язык: РУССКИЙ. Формат: Структурированный с подзаголовками."
+                f"Язык: {'УКРАИНСКИЙ' if user_language == 'uk' else 'РУССКИЙ'}. "
+                f"Формат: Структурированный с подзаголовками."
             )
             
             # Вызываем API для расширенного анализа с таймаутом
             try:
                 expanded_analysis, proc_time, error = await asyncio.wait_for(
-                    call_api_with_retry(expand_prompt),
+                    call_api_with_retry(
+                        expand_prompt,
+                        user_id=user.id,
+                        language=user_language
+                    ),
                     timeout=60  # 60 секунд максимум
                 )
             except asyncio.TimeoutError:
@@ -12947,39 +12974,48 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 )
                 return
             
-            # Валидация результата
-            if not expanded_analysis or expanded_analysis.strip() == "":
-                logger.error(f"API вернул пустой результат для {user.id}")
+            # Валидация результата и обработка ошибок AI
+            if error or not expanded_analysis or not expanded_analysis.strip():
+                logger.error(
+                    "Расширенный анализ не выполнен для %s: %s",
+                    user.id,
+                    error or "Пустой результат"
+                )
                 await query.edit_message_text(
-                    f"❌ <b>Пустой результат</b>\n\n"
-                    f"<i>Сервер вернул пустой ответ. Попробуйте позже.</i>",
+                    "❌ <b>Не удалось выполнить анализ</b>\n\n"
+                    "<i>AI-сервис временно недоступен или вернул пустой ответ. "
+                    "Попробуйте позже.</i>",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup([
                         [InlineKeyboardButton("⬅️ Вернуться", callback_data="back_to_start")]
                     ])
                 )
                 return
-            
-            # ✅ v0.32.4: Чистим результат от артефактов
+
+            # Сначала ограничиваем исходный текст, затем экранируем HTML.
+            # Так обрезка не сможет повредить HTML-сущности (&amp;, &lt; и т. д.).
             expanded_analysis = expanded_analysis.strip()
-            # Убираем HTML теги если вдруг попали в результат
-            expanded_analysis = expanded_analysis.replace("<b>", "**").replace("</b>", "**")
-            expanded_analysis = expanded_analysis.replace("<i>", "_").replace("</i>", "_")
-            
-            # Ограничиваем длину для Telegram (макс 4096 символов)
-            max_length = 3800
+            max_length = 3500
             if len(expanded_analysis) > max_length:
-                expanded_analysis = expanded_analysis[:max_length] + "\n\n[... анализ продолжается]"
-            
-            # Форматируем финальный ответ
+                expanded_analysis = (
+                    expanded_analysis[:max_length]
+                    + "\n\n[... анализ продолжается]"
+                )
+
+            question_text = html.escape(question_text, quote=False)
+            expanded_analysis = html.escape(expanded_analysis, quote=False)
+
+            # processing_time_ms переводим в секунды
+            processing_seconds = (proc_time or 0) / 1000
+
             response_text = (
                 f"📖 <b>ГЛУБЖЕ О: {question_text}</b>\n"
                 f"{'─' * 40}\n\n"
                 f"{expanded_analysis}\n\n"
                 f"{'─' * 40}\n"
-                f"⏱️ Анализ выполнен за {proc_time:.1f}с" if proc_time else "📖 <b>ГЛУБЖЕ О: {question_text}</b>\n\n{expanded_analysis}"
+                f"⏱️ Анализ выполнен за {processing_seconds:.1f}с"
             )
-            
+
             # Добавляем кнопки навигации
             keyboard = [
                 [
@@ -12995,13 +13031,23 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 ]
             ]
             
-            await query.edit_message_text(
-                response_text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup(keyboard)
-            )
+            # Split by Telegram UTF-16 limits while preserving HTML.
+            response_chunks = split_message(response_text, chunk_size=4090)
+
+            if response_chunks:
+                await query.edit_message_text(
+                    response_chunks[0],
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=InlineKeyboardMarkup(keyboard)
+                )
+
+                for chunk in response_chunks[1:]:
+                    await query.message.reply_text(
+                        chunk,
+                        parse_mode=ParseMode.HTML
+                    )
             
-            logger.info(f"Расширенный анализ показан для {user.id} по вопросу: {question_text} ({proc_time:.1f}с)")
+            logger.info(f"Расширенный анализ показан для {user.id} по вопросу: {question_text} ({processing_seconds:.1f}с)")
             
         except Exception as e:
             logger.error(f"Ошибка в tell_more callback: {e}", exc_info=True)
@@ -13907,7 +13953,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             # ✅ Получаем ИИ ответ с rate limiting (передаем user_id для проверки лимитов)
             # ✅ v0.44: Получаем язык пользователя и передаём в AI
             user_language = get_user_lang(user.id) if user.id else "ru"
-            ai_response = get_ai_response_sync(
+            ai_response = await asyncio.to_thread(
+                get_ai_response_sync,
                 user_text,
                 dialogue_context,
                 user_id=user.id,
@@ -14096,8 +14143,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     
     # ==================== ДАЛЬШЕ - ТОЛЬКО ДЛЯ КРИПТО НОВОСТЕЙ ====================
     
+    # Determine response language before looking up the cache.
+    user_language = user.language_code or "ru"
+    user_language = "uk" if user_language.lower().startswith("uk") else "ru"
+
     # Проверка кэша
-    cache_key = get_cache_key(user_text)
+    cache_key = get_cache_key(user_text, user_language)
     cached_response = get_cache(cache_key)
     
     if cached_response:
@@ -14151,14 +14202,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     status_msg = await update.message.reply_text(status_text)
     
     try:
-        # Получаем язык пользователя из Telegram или используем русский по умолчанию
-        user_language = user.language_code or "ru"
-        # Нормализуем код языка для нашей системы (uk для украинского, ru для русского)
-        if user_language.startswith("uk"):
-            user_language = "uk"
-        else:
-            user_language = "ru"
-        
         logger.info(f"📝 Язык пользователя {user_id}: {user_language}")
         
         # Вызов API с retry логикой и поддержкой языка
@@ -14619,7 +14662,7 @@ def main() -> None:
         logger.info("✅ Конфигурация валидна")
     except Exception as e:
         logger.critical(f"❌ Ошибка валидации конфигурации: {e}")
-        return
+        raise SystemExit(1) from e
     
     # ✅ CRITICAL: Ensure we're running in worker dyno on Railway
     # Prevent double-polling that causes "Conflict: terminated by other getUpdates"
@@ -14649,11 +14692,11 @@ def main() -> None:
     # Проверка обязательных переменных
     if not TELEGRAM_BOT_TOKEN:
         logger.critical(f"TELEGRAM_BOT_TOKEN не найден в .env!")
-        return
+        raise SystemExit(1)
     
     if not API_URL_NEWS:
         logger.critical(f"API_URL_NEWS не найден в .env!")
-        return
+        raise SystemExit(1)
     
     # ✅ v0.25.0: Initialize core systems
     print("\n" + "="*80)
@@ -14677,7 +14720,7 @@ def main() -> None:
         initialize_database_with_backup()
     except Exception as e:
         logger.critical(f"Не удалось создать резервную копию перед миграциями: {e}", exc_info=True)
-        return
+        raise SystemExit(1) from e
     
     # ✅ v0.39.0: Verify database schema integrity
     schema_check = verify_database_schema()
@@ -14693,6 +14736,7 @@ def main() -> None:
                 f"Critical: Database schema still invalid after reinitialization!"
                 f"\nMissing: {schema_check['missing_tables']}"
             )
+            raise SystemExit(1)
     
     # � Создаем критические индексы (QUICK WIN v0.38.0)
     create_database_indices()  # ✅ v0.38.0: Database indices for performance
@@ -15362,6 +15406,7 @@ def main() -> None:
         logger.info("👋 Бот остановлен пользователем")
     except Exception as e:
         logger.critical(f"КРИТИЧЕСКАЯ ОШИБКА: {e}", exc_info=True)
+        raise
 
 if __name__ == "__main__":
     main()

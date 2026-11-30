@@ -241,11 +241,17 @@ class TestAnalytics(unittest.TestCase):
         """Получить производительность AI"""
         # Записать AI события
         for _ in range(3):
-            event = Event(
+            request = Event(
+                event_type=EventType.AI_REQUEST,
+                data={"duration": 2.5}
+            )
+            self.tracker.track(request)
+
+            success = Event(
                 event_type=EventType.AI_SUCCESS,
                 data={"duration": 2.5}
             )
-            self.tracker.track(event)
+            self.tracker.track(success)
         
         performance = self.analytics.get_ai_performance()
         

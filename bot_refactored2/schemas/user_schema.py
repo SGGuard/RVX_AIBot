@@ -1,7 +1,7 @@
 """User-related Pydantic schemas."""
 
 from datetime import datetime
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
 
 
@@ -14,8 +14,7 @@ class UserSchema(BaseModel):
     ban_reason: Optional[str] = Field(default=None, description="Ban reason")
     created_at: datetime = Field(default_factory=datetime.now)
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class UserStatsSchema(BaseModel):
@@ -36,8 +35,7 @@ class UserStatsSchema(BaseModel):
             raise ValueError('Value must be non-negative')
         return v
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class UserProgressSchema(BaseModel):
@@ -50,5 +48,4 @@ class UserProgressSchema(BaseModel):
     started_at: datetime = Field(default_factory=datetime.now)
     completed_at: Optional[datetime] = None
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

@@ -318,13 +318,6 @@ def truncate_message(message: str, max_length: int = 4096) -> str:
         return message
     return message[:max_length-3] + "..."
 
-def split_message(message: str, chunk_size: int = 3000) -> list:
-    """Разбить большое сообщение на части"""
-    if len(message) <= chunk_size:
-        return [message]
-    
-    chunks = []
-    current_chunk = ""
 # ============================================================================
 # EXTENDED HELP MESSAGE (v0.25.0)
 # ============================================================================
@@ -362,29 +355,118 @@ MSG_ERROR_FLOOD_CONTROL = "🚫 Пожалуйста, подождите {second
 MSG_ERROR_TEXT_TOO_LONG = "📏 Текст слишком длинный. Максимум: {max_length} символов"
 
 
+def _utf16_length(text: str) -> int:
+    """Return the number of UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def split_message(message: str, chunk_size: int = 4090) -> list:
     """
-    Разбивает длинное сообщение на части для Telegram (макс. 4096 символов).
-    
-    Args:
-        message: Исходное сообщение
-        chunk_size: Размер каждого куска (по умолчанию 4090)
-        
-    Returns:
-        Список кусков сообщения
+    Split Telegram messages by UTF-16 length while preserving HTML markup.
+
+    Open HTML tags are closed at the end of each chunk and reopened
+    at the beginning of the next one.
     """
+    from html import unescape
+    from html.parser import HTMLParser
+
+    if not isinstance(message, str):
+        raise TypeError("message must be str")
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive")
+    if not message:
+        return [""]
+
+    class Tokenizer(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.tokens = []
+
+        def handle_starttag(self, tag, attrs):
+            self.tokens.append(("start", tag, self.get_starttag_text()))
+
+        def handle_startendtag(self, tag, attrs):
+            self.tokens.append(("single", tag, self.get_starttag_text()))
+
+        def handle_endtag(self, tag):
+            self.tokens.append(("end", tag, f"</{tag}>"))
+
+        def handle_data(self, data):
+            self.tokens.append(("data", "", data))
+
+        def handle_entityref(self, name):
+            raw = f"&{name};"
+            self.tokens.append(("entity", "", raw))
+
+        def handle_charref(self, name):
+            raw = f"&#{name};"
+            self.tokens.append(("entity", "", raw))
+
+        def handle_comment(self, data):
+            self.tokens.append(("raw", "", f"<!--{data}-->"))
+
+    parser = Tokenizer()
+    parser.feed(message)
+    parser.close()
+
+    void_tags = {"br"}
     chunks = []
-    current_chunk = ""
-    
-    for line in message.split("\n"):
-        if len(current_chunk) + len(line) + 1 > chunk_size:
-            if current_chunk:
-                chunks.append(current_chunk)
-            current_chunk = line
+    current = ""
+    current_units = 0
+    stack = []
+
+    def opening_markup():
+        return "".join(markup for _, markup in stack)
+
+    def closing_markup():
+        return "".join(f"</{tag}>" for tag, _ in reversed(stack))
+
+    def flush():
+        nonlocal current, current_units
+        if current_units:
+            chunks.append(current + closing_markup())
+            current = opening_markup()
+            current_units = 0
+
+    def append_visible(raw, visible):
+        nonlocal current, current_units
+
+        units = _utf16_length(visible)
+        if units > chunk_size:
+            raise ValueError("A single HTML entity exceeds chunk_size")
+
+        if current_units + units > chunk_size:
+            flush()
+
+        current += raw
+        current_units += units
+
+    for kind, tag, value in parser.tokens:
+        if kind == "start":
+            current += value
+            if tag not in void_tags:
+                stack.append((tag, value))
+
+        elif kind == "single":
+            current += value
+
+        elif kind == "end":
+            if not stack or stack[-1][0] != tag:
+                raise ValueError(f"Unbalanced HTML closing tag: {tag}")
+            current += value
+            stack.pop()
+
+        elif kind == "data":
+            for char in value:
+                append_visible(char, char)
+
+        elif kind == "entity":
+            append_visible(value, unescape(value))
+
         else:
-            current_chunk += "\n" + line if current_chunk else line
-    
-    if current_chunk:
-        chunks.append(current_chunk)
-    
+            current += value
+
+    if current_units or current:
+        chunks.append(current + closing_markup())
+
     return chunks

@@ -81,6 +81,7 @@ Desktop.ini
 # Backup files
 *.bak
 *.backup
+*.bak_*
 
 # Local configuration overrides
 config.local.py

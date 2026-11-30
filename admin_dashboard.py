@@ -2,18 +2,17 @@
 # Admin Dashboard для анализа метрик и аналитики
 # Version: 0.25.0
 
-import sqlite3
 from datetime import datetime, timedelta
 from typing import Dict, List, Tuple, Optional
-from event_tracker import get_tracker, get_analytics
+from event_tracker import Analytics, EventTracker, get_tracker
 
 
 class AdminDashboard:
     """Полный admin dashboard для анализа бота"""
     
-    def __init__(self):
-        self.tracker = get_tracker()
-        self.analytics = get_analytics()
+    def __init__(self, tracker: Optional[EventTracker] = None):
+        self.tracker = tracker if tracker is not None else get_tracker()
+        self.analytics = Analytics(self.tracker)
     
     def get_dashboard_metrics(self, hours: int = 24) -> Dict:
         """Получить все метрики для dashboard"""
@@ -48,9 +47,13 @@ class AdminDashboard:
     def _get_engagement_metrics(self, hours: int) -> Dict:
         """Engagement rate по разным сегментам"""
         stats = self.tracker.get_stats(hours=hours)
-        events_by_type = stats.get("events_by_type", {})
-        total_events = stats.get("total_events", 1)
-        
+        events_by_type = stats.get("by_type", {})
+        total_events = max(stats.get("total_events", 0), 1)
+        quest_events = (
+            events_by_type.get("user_quest_start", 0)
+            + events_by_type.get("user_quest_complete", 0)
+        )
+
         return {
             "learning_engagement": round(
                 (events_by_type.get("user_education", 0) + 
@@ -59,9 +62,7 @@ class AdminDashboard:
             "analysis_engagement": round(
                 events_by_type.get("user_analyze", 0) / total_events * 100, 2
             ),
-            "quest_engagement": round(
-                events_by_type.get("user_quest", 0) / total_events * 100, 2
-            ),
+            "quest_engagement": round(quest_events / total_events * 100, 2),
             "feedback_rate": round(
                 (events_by_type.get("user_feedback", 0) + 
                  events_by_type.get("user_clarify", 0)) / 
@@ -72,8 +73,8 @@ class AdminDashboard:
     def _get_event_breakdown(self, hours: int) -> Dict:
         """Подробный breakdown всех событий"""
         stats = self.tracker.get_stats(hours=hours)
-        events_by_type = stats.get("events_by_type", {})
-        total = stats.get("total_events", 1)
+        events_by_type = stats.get("by_type", {})
+        total = max(stats.get("total_events", 0), 1)
         
         breakdown = {}
         for event_type, count in events_by_type.items():
@@ -85,46 +86,33 @@ class AdminDashboard:
         return breakdown
     
     def _get_top_users(self, hours: int, limit: int = 5) -> List[Dict]:
-        """Топ активные пользователи"""
-        try:
-            conn = sqlite3.connect("rvx_bot.db")
-            cursor = conn.cursor()
-            
-            cursor.execute("""
-                SELECT user_id, COUNT(*) as event_count 
-                FROM bot_events 
-                WHERE datetime(created_at) > datetime('now', '-' || ? || ' hours')
-                GROUP BY user_id 
-                ORDER BY event_count DESC 
-                LIMIT ?
-            """, (hours, limit))
-            
-            results = []
-            for user_id, count in cursor.fetchall():
-                results.append({
-                    "user_id": user_id,
-                    "event_count": count,
-                    "rank": len(results) + 1,
-                })
-            
-            conn.close()
-            return results
-        except Exception as e:
-            return [{"error": str(e)}]
+        """Топ активных пользователей из того же источника, что и остальная аналитика."""
+        stats = self.tracker.get_stats(hours=hours)
+        return [
+            {
+                "user_id": item["user_id"],
+                "event_count": item["events"],
+                "rank": rank,
+            }
+            for rank, item in enumerate(stats.get("top_users", [])[:limit], start=1)
+        ]
     
     def _get_journey_analysis(self, hours: int) -> Dict:
-        """Анализ пути пользователя"""
+        """Анализ последовательностей событий пользователей за период."""
         try:
             journeys = self.tracker.get_user_journeys(hours=hours)
-            
             if not journeys:
-                return {"total_journeys": 0, "journeys": []}
-            
+                return {
+                    "total_journeys": 0,
+                    "most_common_paths": [],
+                    "average_journey_length": 0,
+                }
+
             return {
                 "total_journeys": len(journeys),
                 "most_common_paths": self._analyze_common_paths(journeys),
                 "average_journey_length": round(
-                    sum(len(j) for j in journeys) / len(journeys), 2
+                    sum(len(journey) for journey in journeys) / len(journeys), 2
                 ),
             }
         except Exception as e:
@@ -154,18 +142,18 @@ class AdminDashboard:
         ]
     
     def _get_ai_performance(self, hours: int) -> Dict:
-        """Статистика по AI ответам"""
+        """Статистика AI по фактическим событиям трекера."""
         try:
             ai_perf = self.analytics.get_ai_performance(hours=hours)
             return {
-                "total_responses": ai_perf.get("total_responses", 0),
-                "average_confidence": round(
-                    ai_perf.get("average_confidence", 0.8), 2
+                "total_requests": ai_perf.get("total_requests", 0),
+                "successes": ai_perf.get("successes", 0),
+                "errors": ai_perf.get("errors", 0),
+                "timeouts": ai_perf.get("timeouts", 0),
+                "success_rate": ai_perf.get("success_rate", 0),
+                "average_duration_seconds": round(
+                    ai_perf.get("avg_duration", 0) or 0, 3
                 ),
-                "high_confidence_rate": round(
-                    ai_perf.get("high_confidence_rate", 0.85) * 100, 2
-                ),
-                "low_confidence_warnings": ai_perf.get("low_confidence_count", 0),
             }
         except Exception as e:
             return {"error": str(e)}
@@ -173,7 +161,7 @@ class AdminDashboard:
     def _get_feature_usage(self, hours: int) -> Dict:
         """Использование разных фич"""
         stats = self.tracker.get_stats(hours=hours)
-        events_by_type = stats.get("events_by_type", {})
+        events_by_type = stats.get("by_type", {})
         
         features = {
             "learning": {
@@ -187,7 +175,7 @@ class AdminDashboard:
             },
             "quests": {
                 "name": "🎯 Daily Quests",
-                "events": events_by_type.get("user_quest", 0),
+                "events": events_by_type.get("user_quest_start", 0) + events_by_type.get("user_quest_complete", 0),
             },
             "feedback": {
                 "name": "👍 Feedback System",
@@ -196,47 +184,24 @@ class AdminDashboard:
             },
             "profile": {
                 "name": "👤 Profile/Stats",
-                "events": events_by_type.get("user_profile", 0),
+                "events": events_by_type.get("user_profile_view", 0),
             },
         }
         
         return features
     
     def _get_retention_metrics(self, hours: int) -> Dict:
-        """Метрики удержания пользователей"""
+        """Метрики активности за 1 час, 24 часа и 7 дней."""
         try:
-            conn = sqlite3.connect("rvx_bot.db")
-            cursor = conn.cursor()
-            
-            # Уникальные пользователи в разные периоды
-            cursor.execute("""
-                SELECT COUNT(DISTINCT user_id) as cnt 
-                FROM bot_events 
-                WHERE datetime(created_at) > datetime('now', '-1 hours')
-            """)
-            users_1h = cursor.fetchone()[0] if cursor.fetchone() else 0
-            
-            cursor.execute("""
-                SELECT COUNT(DISTINCT user_id) as cnt 
-                FROM bot_events 
-                WHERE datetime(created_at) > datetime('now', '-24 hours')
-            """)
-            users_24h = cursor.fetchone()[0] if cursor.fetchone() else 0
-            
-            cursor.execute("""
-                SELECT COUNT(DISTINCT user_id) as cnt 
-                FROM bot_events 
-                WHERE datetime(created_at) > datetime('now', '-7 days')
-            """)
-            users_7d = cursor.fetchone()[0] if cursor.fetchone() else 0
-            
-            conn.close()
-            
+            active_users = self.tracker.get_active_user_counts()
+            users_1h = active_users["active_1h"]
+            users_24h = active_users["active_24h"]
+            users_7d = active_users["active_7d"]
             return {
                 "active_1h": users_1h,
                 "active_24h": users_24h,
                 "active_7d": users_7d,
-                "retention_24h": round(users_24h / max(users_7d, 1) * 100, 2),
+                "active_24h_share_of_7d": round(users_24h / max(users_7d, 1) * 100, 2),
             }
         except Exception as e:
             return {"error": str(e)}
@@ -278,10 +243,11 @@ class AdminDashboard:
             text += f"  #{user.get('rank', '?')} User {user.get('user_id', '?')}: {user.get('event_count', 0)} events\n"
         
         text += f"\n<b>🤖 AI PERFORMANCE:</b>\n"
-        text += f"  • Responses: <b>{ai_perf.get('total_responses', 0)}</b>\n"
-        text += f"  • Avg confidence: <b>{ai_perf.get('average_confidence', 0)}</b>\n"
-        text += f"  • High confidence: <b>{ai_perf.get('high_confidence_rate', 0)}%</b>\n"
-        text += f"  • Low confidence warnings: <b>{ai_perf.get('low_confidence_warnings', 0)}</b>\n"
+        text += f"  • Requests: <b>{ai_perf.get('total_requests', 0)}</b>\n"
+        text += f"  • Successful: <b>{ai_perf.get('successes', 0)}</b>\n"
+        text += f"  • Errors / timeouts: <b>{ai_perf.get('errors', 0)} / {ai_perf.get('timeouts', 0)}</b>\n"
+        text += f"  • Success rate: <b>{ai_perf.get('success_rate', 0)}%</b>\n"
+        text += f"  • Avg duration: <b>{ai_perf.get('average_duration_seconds', 0)}s</b>\n"
         
         text += "\n<b>📱 FEATURE USAGE:</b>\n"
         for feature_key, feature_data in features.items():

@@ -251,6 +251,57 @@ class EventTracker:
     def get_user_journey(self, user_id: int) -> List[Dict]:
         """Получить путь пользователя (все его события)"""
         return self.get_events(user_id=user_id, hours=720)  # 30 дней
+
+    def get_user_journeys(self, hours: int = 24, limit: int = 10000) -> List[List[str]]:
+        """Return chronological event-type journeys grouped by user."""
+        events = self.get_events(hours=hours, limit=limit)
+        journeys: Dict[int, List[Dict[str, Any]]] = {}
+        for event in events:
+            user_id = event.get("user_id")
+            if user_id is not None:
+                journeys.setdefault(user_id, []).append(event)
+
+        ordered_journeys = sorted(
+            journeys.values(),
+            key=lambda user_events: min(event["timestamp"] for event in user_events),
+        )
+        return [
+            [
+                event["event_type"]
+                for event in sorted(user_events, key=lambda item: item["timestamp"])
+            ]
+            for user_events in ordered_journeys
+        ]
+
+    def get_active_user_counts(self) -> Dict[str, int]:
+        """Count distinct users active in the last hour, day, and week."""
+        now = datetime.now()
+        cursor = None
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """
+                    SELECT
+                        COUNT(DISTINCT CASE WHEN timestamp >= ? THEN user_id END),
+                        COUNT(DISTINCT CASE WHEN timestamp >= ? THEN user_id END),
+                        COUNT(DISTINCT CASE WHEN timestamp >= ? THEN user_id END)
+                    FROM bot_events
+                    """,
+                    (
+                        (now - timedelta(hours=1)).isoformat(),
+                        (now - timedelta(hours=24)).isoformat(),
+                        (now - timedelta(days=7)).isoformat(),
+                    ),
+                )
+                users_1h, users_24h, users_7d = cursor.fetchone()
+            return {
+                "active_1h": users_1h,
+                "active_24h": users_24h,
+                "active_7d": users_7d,
+            }
+        finally:
+            if cursor is not None:
+                cursor.close()
     
     def cleanup_old_events(self, days: int = 30) -> int:
         """Удалить старые события (оптимизация БД)"""
@@ -310,19 +361,16 @@ class Analytics:
         """Вычислить производительность AI"""
         stats = self.tracker.get_stats(hours)
         
-        ai_stats = stats.get("ai_stats", [])
-        
-        total_ai_requests = sum(s["count"] for s in ai_stats)
-        
-        # Подсчет успешных/ошибок
-        ai_events = self.tracker.get_events(hours=hours, limit=10000)
-        ai_events = [e for e in ai_events if e["event_type"].startswith("ai_")]
-        
-        successes = len([e for e in ai_events if e["event_type"] == "ai_success"])
-        errors = len([e for e in ai_events if e["event_type"] == "ai_error"])
-        timeouts = len([e for e in ai_events if e["event_type"] == "ai_timeout"])
-        
-        success_rate = (successes / total_ai_requests * 100) if total_ai_requests > 0 else 0
+        ai_stats = {item["type"]: item for item in stats.get("ai_stats", [])}
+
+        total_ai_requests = ai_stats.get("ai_request", {}).get("count", 0)
+        successes = ai_stats.get("ai_success", {}).get("count", 0)
+        errors = ai_stats.get("ai_error", {}).get("count", 0)
+        timeouts = ai_stats.get("ai_timeout", {}).get("count", 0)
+        success_rate = (successes / total_ai_requests * 100) if total_ai_requests else 0
+        # Duration is recorded on the request event. Completion/error events
+        # describe the same request and must not be counted a second time.
+        average_duration = ai_stats.get("ai_request", {}).get("avg_duration") or 0
         
         return {
             "total_requests": total_ai_requests,
@@ -330,9 +378,7 @@ class Analytics:
             "errors": errors,
             "timeouts": timeouts,
             "success_rate": round(success_rate, 2),
-            "avg_duration": sum(
-                s["avg_duration"] or 0 for s in ai_stats
-            ) / len(ai_stats) if ai_stats else 0,
+            "avg_duration": average_duration,
         }
     
     def get_feature_usage(self, hours: int = 24) -> Dict[str, int]:
