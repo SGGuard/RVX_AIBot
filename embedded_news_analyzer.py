@@ -440,13 +440,13 @@ async def analyze_news(
         }
     
     # Check cache
-    text_hash = hash_text(clean_text)
+    normalized_language = language.strip().lower()
+    text_hash = hash_text(f"{normalized_language}:{clean_text}")
     if cache:
         cached_result = cache.get(text_hash)
         if cached_result:
             logger.info(f"💾 Cache HIT: {text_hash[:8]}")
-            cached_result["cached"] = True
-            return cached_result
+            return {**cached_result, "cached": True}
     
     logger.info(f"🔄 Analyzing with fallback chain: {len(clean_text)} chars | User: {user_id}")
     

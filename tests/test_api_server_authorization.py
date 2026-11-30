@@ -521,3 +521,63 @@ def test_api_documentation_routes_are_development_only(api_server_module):
     assert client.get("/docs").status_code == 200
     assert client.get("/redoc").status_code == 200
     assert client.get("/openapi.json").status_code == 200
+
+
+@pytest.mark.integration
+def test_analyze_image_returns_retry_after_header(api_server_module, monkeypatch):
+    monkeypatch.setattr(
+        api_server_module.api_key_manager,
+        "verify_api_key",
+        lambda api_key: (api_key == "valid-key", None),
+    )
+    monkeypatch.setattr(
+        api_server_module.rate_limiter,
+        "is_allowed",
+        AsyncMock(return_value=False),
+    )
+    retry_mock = AsyncMock(return_value=37)
+    monkeypatch.setattr(
+        api_server_module.rate_limiter,
+        "get_retry_after",
+        retry_mock,
+    )
+
+    response = TestClient(api_server_module.app).post(
+        "/analyze_image",
+        headers={"Authorization": "Bearer valid-key"},
+        json={"image_base64": "dGVzdA=="},
+    )
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "37"
+    retry_mock.assert_awaited_once()
+
+
+def test_http_exception_handler_preserves_headers(api_server_module):
+    import asyncio
+
+    request = api_server_module.Request({
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/test",
+        "raw_path": b"/test",
+        "query_string": b"",
+        "headers": [],
+        "client": ("testclient", 123),
+        "server": ("testserver", 80),
+    })
+    exception = api_server_module.HTTPException(
+        status_code=429,
+        detail="Rate limited",
+        headers={"Retry-After": "37"},
+    )
+
+    response = asyncio.run(
+        api_server_module.http_exception_handler(request, exception)
+    )
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "37"
