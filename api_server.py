@@ -1,6 +1,7 @@
 import os
 import sys
 import logging
+import math
 import json
 import re
 import hashlib
@@ -548,7 +549,7 @@ class RateLimiter:
             
             oldest_request = min(ip_request_history[ip])
             retry_time = oldest_request + timedelta(seconds=self.window_seconds)
-            seconds_to_wait = max(0, int((retry_time - datetime.now()).total_seconds()))
+            seconds_to_wait = max(0, math.ceil((retry_time - datetime.now()).total_seconds()))
             return seconds_to_wait
 
 rate_limiter = RateLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW)

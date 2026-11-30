@@ -6,26 +6,42 @@ import embedded_news_analyzer as analyzer
 
 
 def test_cache_hit_does_not_mutate_original_result():
+    from copy import deepcopy
+
     news = "Bitcoin market update"
     cache_key = analyzer.hash_text(f"ru:{news}")
 
     original_result = {
         "simplified_text": "Исходный анализ",
-        "impact_points": ["Первый пункт"],
+        "impact_points": [
+            {
+                "title": "Первый пункт",
+                "details": ["Исходная деталь"],
+            }
+        ],
         "provider": "groq",
         "processing_time_ms": 12,
     }
     cache = {cache_key: original_result}
-    original_snapshot = dict(original_result)
+    original_snapshot = deepcopy(original_result)
 
     result = asyncio.run(
         analyzer.analyze_news(news, cache=cache, language="ru")
     )
 
     assert result["cached"] is True
+    assert result is not original_result
+    assert result["impact_points"] is not original_result["impact_points"]
+    assert (
+        result["impact_points"][0]
+        is not original_result["impact_points"][0]
+    )
+
+    result["impact_points"][0]["details"].append("Изменённая деталь")
+    result["impact_points"][0]["title"] = "Изменённый заголовок"
+
     assert original_result == original_snapshot
     assert "cached" not in original_result
-    assert result is not original_result
 
 
 def test_cache_key_is_separated_by_language(monkeypatch):
@@ -59,6 +75,21 @@ def test_cache_key_is_separated_by_language(monkeypatch):
     assert analyzer.hash_text(f"uk:{news}") in cache
 
 
+def test_provider_receives_normalized_language(monkeypatch):
+    news = "Bitcoin market update"
+    provider_result = {
+        "summary_text": "Русский анализ",
+        "impact_points": ["Первый пункт"],
+    }
+    groq_mock = AsyncMock(return_value=provider_result)
+    monkeypatch.setattr(analyzer, "analyze_with_groq", groq_mock)
+
+    result = asyncio.run(
+        analyzer.analyze_news(news, language=" RU ")
+    )
+
+    groq_mock.assert_awaited_once_with(news, language="ru")
+    assert result["simplified_text"] == "Русский анализ"
 
 
 def test_ollama_async_generate_runs_from_sync_function(monkeypatch):
