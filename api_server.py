@@ -2178,7 +2178,8 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         logger.info(f"🔄 Вызываем ai_dialogue для анализа...")
         
         # Получаем ответ через Groq → Mistral → Gemini
-        ai_response = get_ai_response_sync(
+        ai_response = await run_in_threadpool(
+            get_ai_response_sync,
             user_message=analysis_prompt,
             context_history=[],  # Анализ новостей - не нужен контекст
             timeout=15.0

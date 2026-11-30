@@ -221,6 +221,84 @@ class TestMessageSplitting:
         # Должно быть несколько частей
         assert len(messages) > 1
 
+    def test_split_long_single_line(self):
+        from messages import split_message, _utf16_length
+
+        message = "A" * 10000
+        chunks = split_message(message, chunk_size=3000)
+
+        assert len(chunks) > 1
+        assert "".join(chunks) == message
+        assert all(_utf16_length(chunk) <= 3000 for chunk in chunks)
+
+    def test_split_uses_utf16_units(self):
+        from messages import split_message, _utf16_length
+
+        message = "😀" * 10
+        chunks = split_message(message, chunk_size=3)
+
+        assert "".join(chunks) == message
+        assert all(_utf16_length(chunk) <= 3 for chunk in chunks)
+
+    def test_split_preserves_nested_html(self):
+        from html.parser import HTMLParser
+        from messages import split_message
+
+        class Checker(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack = []
+                self.text = ""
+
+            def handle_starttag(self, tag, attrs):
+                if tag != "br":
+                    self.stack.append(tag)
+
+            def handle_endtag(self, tag):
+                assert self.stack and self.stack[-1] == tag
+                self.stack.pop()
+
+            def handle_data(self, data):
+                self.text += data
+
+        message = "<b>AB<i>CD123456789</i>EF</b>"
+        chunks = split_message(message, chunk_size=3)
+        visible = ""
+
+        for chunk in chunks:
+            parser = Checker()
+            parser.feed(chunk)
+            parser.close()
+            assert not parser.stack
+            visible += parser.text
+
+        assert visible == "ABCD123456789EF"
+
+    def test_split_preserves_html_entities(self):
+        from html.parser import HTMLParser
+        from messages import split_message, _utf16_length
+
+        class Checker(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.text = ""
+
+            def handle_data(self, data):
+                self.text += data
+
+        message = "A&amp;B&#128512;C"
+        chunks = split_message(message, chunk_size=2)
+        visible = ""
+
+        for chunk in chunks:
+            parser = Checker()
+            parser.feed(chunk)
+            parser.close()
+            assert _utf16_length(parser.text) <= 2
+            visible += parser.text
+
+        assert visible == "A&B😀C"
+
 
 # ==================== PROMPT TESTS ====================
 

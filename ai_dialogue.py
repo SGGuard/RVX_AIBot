@@ -1356,15 +1356,9 @@ def get_ai_response_sync(
             ollama_client = get_ollama_client()
             
             if ollama_client and ollama_client.is_available:
-                # Создаём event loop для async функции если его нет
-                try:
-                    loop = asyncio.get_event_loop()
-                except RuntimeError:
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-                
-                # Вызываем async generate
-                ai_response = loop.run_until_complete(
+                # Sync-функция выполняется вне активного event loop.
+                # asyncio.run создаёт и закрывает loop для этого вызова.
+                ai_response = asyncio.run(
                     ollama_client.generate(
                         prompt=f"{context_str}Пользователь: {user_message}",
                         system_prompt=system_prompt,
@@ -1373,7 +1367,7 @@ def get_ai_response_sync(
                         stream=False
                     )
                 )
-                
+
                 provider_time = time.time() - provider_start
                 
                 if ai_response:

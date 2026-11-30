@@ -136,9 +136,11 @@ class ConversationContextManager:
             logger.error(f"❌ Failed to init database: {e}")
     
     def get_connection(self) -> sqlite3.Connection:
-        """Получает соединение с БД"""
-        conn = sqlite3.connect(self.db_path, timeout=10.0)  # ✅ FIX: Increase timeout
-        conn.execute('PRAGMA journal_mode=WAL;')  # ✅ FIX: Enable WAL mode
+        """Получает соединение с БД.
+
+        WAL mode is configured once during database initialization.
+        """
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         return conn
     

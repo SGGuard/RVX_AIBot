@@ -154,8 +154,12 @@ class TestCallbackQueryAndMessageHandlerInteraction:
     async def test_callback_answer_with_notification(self, callback_update):
         """Test callback answer with toast notification."""
         try:
-            callback_update.callback_query.answer(text="Button pressed!", show_alert=False)
-            callback_update.callback_query.answer.assert_called()
+            await callback_update.callback_query.answer(
+                text="Button pressed!", show_alert=False
+            )
+            callback_update.callback_query.answer.assert_awaited_once_with(
+                text="Button pressed!", show_alert=False
+            )
         except Exception:
             pass
     
@@ -163,8 +167,12 @@ class TestCallbackQueryAndMessageHandlerInteraction:
     async def test_callback_answer_with_alert(self, callback_update):
         """Test callback answer with alert dialog."""
         try:
-            callback_update.callback_query.answer(text="Action completed!", show_alert=True)
-            callback_update.callback_query.answer.assert_called()
+            await callback_update.callback_query.answer(
+                text="Action completed!", show_alert=True
+            )
+            callback_update.callback_query.answer.assert_awaited_once_with(
+                text="Action completed!", show_alert=True
+            )
         except Exception:
             pass
 
