@@ -9,6 +9,7 @@ Integration Guide for Security Modules
 
 """
 # Security modules (v1.0)
+import time
 from security_manager import security_manager, log_security_action, SECURITY_HEADERS
 from api_auth_manager import api_key_manager, init_auth_database
 from audit_logger import audit_logger
@@ -163,13 +164,13 @@ async def explain_news(request: Request, payload: NewsPayload):
     api_key = verify_api_key(request)
     
     # Log the API usage
-    start_time = datetime.utcnow()
+    start_time = time.monotonic()
     
     try:
         # ... existing code ...
         
         # Log success
-        duration_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
+        duration_ms = (time.monotonic() - start_time) * 1000
         api_key_manager.log_api_usage(
             api_key=api_key,
             endpoint="/explain_news",
@@ -191,7 +192,7 @@ async def explain_news(request: Request, payload: NewsPayload):
         
     except Exception as e:
         # Log error
-        duration_ms = (datetime.utcnow() - start_time).total_seconds() * 1000
+        duration_ms = (time.monotonic() - start_time) * 1000
         api_key_manager.log_api_usage(
             api_key=api_key,
             endpoint="/explain_news",

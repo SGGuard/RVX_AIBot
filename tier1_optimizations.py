@@ -20,7 +20,7 @@ import time
 import asyncio
 from queue import Queue
 from typing import Dict, List, Optional, Any, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 # ============================================================================
@@ -71,7 +71,7 @@ class StructuredLogger:
             "response_time_ms": round(response_time_ms, 2),
             "status": status,
             "cache_hit": cache_hit,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         }
         
         if ai_provider:
@@ -100,7 +100,7 @@ class StructuredLogger:
             "event": "error",
             "error_type": error_type,
             "message": message,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         }
         
         if user_id:

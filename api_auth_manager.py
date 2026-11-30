@@ -8,7 +8,8 @@ import hashlib
 import secrets
 import json
 from typing import Optional, Dict, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import time
 from dataclasses import dataclass, asdict
 from threading import RLock
 import sqlite3
@@ -111,7 +112,7 @@ class APIKeyManager:
             init_auth_database()
             self._key_cache = {}  # In-memory cache of active keys
             self._cache_ttl = 300  # 5 minutes
-            self._last_cache_refresh = datetime.utcnow() - timedelta(seconds=self._cache_ttl)
+            self._last_cache_refresh = time.monotonic() - self._cache_ttl
             self._refresh_cache()
             self._initialized = True
             logger.info("✅ APIKeyManager initialized")
@@ -129,7 +130,7 @@ class APIKeyManager:
             cursor = conn.cursor()
             cursor.execute("SELECT key_hash, rate_limit_per_minute FROM api_keys WHERE is_active = 1")
             self._key_cache = {row['key_hash']: row['rate_limit_per_minute'] for row in cursor.fetchall()}
-            self._last_cache_refresh = datetime.utcnow()
+            self._last_cache_refresh = time.monotonic()
             conn.close()
             logger.debug(f"✅ Cache refreshed with {len(self._key_cache)} active keys")
         except Exception as e:
@@ -137,7 +138,7 @@ class APIKeyManager:
     
     def _should_refresh_cache(self) -> bool:
         """Check if cache should be refreshed"""
-        age = (datetime.utcnow() - self._last_cache_refresh).total_seconds()
+        age = time.monotonic() - self._last_cache_refresh
         return age > self._cache_ttl
     
     def generate_api_key(self, key_name: str, owner_name: str, 
@@ -343,7 +344,7 @@ class APIKeyManager:
             cursor = conn.cursor()
             
             # Get recent usage
-            cutoff = datetime.utcnow() - timedelta(hours=hours)
+            cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
             cursor.execute("""
                 SELECT 
                     COUNT(*) as total_calls,

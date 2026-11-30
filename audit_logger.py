@@ -6,7 +6,7 @@ import os
 import logging
 import json
 from typing import Optional, Dict, Any
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict
 from threading import RLock
 import sqlite3
@@ -182,7 +182,7 @@ class AuditLogger:
                        details: Optional[Dict] = None) -> None:
         """Log authentication event"""
         event = AuditEvent(
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
             event_type="auth",
             severity="HIGH" if result == "failure" else "LOW",
             user_id=user_id,
@@ -199,7 +199,7 @@ class AuditLogger:
                      details: Optional[Dict] = None) -> None:
         """Log API access event"""
         event = AuditEvent(
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
             event_type="api",
             severity="MEDIUM" if status_code >= 400 else "LOW",
             user_id=user_id,
@@ -220,7 +220,7 @@ class AuditLogger:
                   details: Optional[Dict] = None) -> None:
         """Log user action"""
         event = AuditEvent(
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
             event_type="action",
             severity=severity,
             user_id=user_id,
@@ -237,7 +237,7 @@ class AuditLogger:
                  details: Optional[Dict] = None) -> None:
         """Log error event"""
         event = AuditEvent(
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
             event_type="error",
             severity=severity,
             user_id=user_id,
@@ -254,7 +254,7 @@ class AuditLogger:
                    details: Optional[Dict] = None) -> None:
         """Log warning event"""
         event = AuditEvent(
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
             event_type="warning",
             severity="MEDIUM",
             user_id=user_id,
@@ -285,7 +285,7 @@ class AuditLogger:
             cursor = conn.cursor()
             
             query = "SELECT * FROM audit_logs WHERE timestamp > ?"
-            params = [(datetime.utcnow() - timedelta(hours=hours)).isoformat()]
+            params = [(datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)).isoformat()]
             
             if event_type:
                 query += " AND event_type = ?"
@@ -329,7 +329,7 @@ class AuditLogger:
             conn = self._get_conn()
             cursor = conn.cursor()
             
-            cutoff = (datetime.utcnow() - timedelta(hours=hours)).isoformat()
+            cutoff = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)).isoformat()
             
             cursor.execute("""
                 SELECT 

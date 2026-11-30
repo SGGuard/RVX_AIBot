@@ -126,6 +126,19 @@ def hash_text(text: str) -> str:
     """Generate SHA-256 hash of text for caching."""
     return hashlib.sha256(text.encode()).hexdigest()
 
+
+def normalize_language(language: str = "ru") -> str:
+    """Normalize supported language aliases to ru or uk."""
+    normalized = (language or "ru").strip().lower()
+    return "uk" if normalized in (
+        "uk", "ua", "ukr", "ukrainian", "українська"
+    ) else "ru"
+
+
+def make_analysis_cache_key(text: str, language: str = "ru") -> str:
+    """Generate a language-aware cache key without changing hash_text()."""
+    return hash_text(f"{normalize_language(language)}:{text}")
+
 def extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
     """Extract JSON from response text wrapped in <json></json> tags."""
     try:
@@ -191,18 +204,45 @@ def validate_response(response: Dict[str, Any]) -> bool:
     
     return True
 
-def fallback_analysis(news_text: str) -> Dict[str, str]:
-    """Fallback response when all providers fail."""
+def fallback_analysis(
+    news_text: str, language: str = "ru"
+) -> Dict[str, Any]:
+    """Return a localized notice when all AI providers are unavailable."""
+    excerpt = news_text[:200].strip()
+    normalized_language = normalize_language(language)
+
+    if normalized_language == "uk":
+        return {
+            "summary_text": (
+                "Повноцінний AI-аналіз новини зараз недоступний: "
+                "жоден із підключених AI-провайдерів не відповів успішно. "
+                "Наведений нижче фрагмент — лише вихідний текст, "
+                "а не аналіз або оцінка впливу на криптовалютний ринок.\n\n"
+                f"Фрагмент новини: {excerpt}\n\n"
+                "Спробуйте повторити запит пізніше та перевірте інформацію "
+                "в офіційних джерелах."
+            ),
+            "impact_points": [
+                "AI-аналіз не виконано.",
+                "Вплив новини на ринок не визначено.",
+                "Перевірте інформацію в офіційних джерелах."
+            ]
+        }
+
     return {
-        "summary_text": f"""Based on the provided information, this news relates to cryptocurrency and blockchain markets. While detailed analysis requires AI processing, the key takeaways are: {news_text[:200]}... 
-
-This news likely has market implications for crypto assets. Monitor official announcements and market reactions for more detailed impact assessment.
-
-Recommendation: Follow up with official sources and market data for confirmation of any market impact.""",
+        "summary_text": (
+            "Полноценный AI-анализ новости сейчас недоступен: "
+            "ни один из подключённых AI-провайдеров не ответил успешно. "
+            "Приведённый ниже фрагмент — только исходный текст, "
+            "а не анализ или оценка влияния на криптовалютный рынок.\n\n"
+            f"Фрагмент новости: {excerpt}\n\n"
+            "Попробуйте повторить запрос позже и проверьте информацию "
+            "в официальных источниках."
+        ),
         "impact_points": [
-            "Crypto market may experience volatility based on this news",
-            "Need to monitor official channel announcements for confirmation",
-            "Consider broader market conditions when assessing impact"
+            "AI-анализ не выполнен.",
+            "Влияние новости на рынок не определено.",
+            "Проверьте информацию в официальных источниках."
         ]
     }
 
@@ -220,19 +260,19 @@ async def analyze_with_groq(text: str, language: str = "ru") -> Optional[Dict[st
     try:
         system_prompt = get_system_prompt(language)
         def call_groq():
-            client = OpenAI(
+            with OpenAI(
                 api_key=GROQ_API_KEY,
                 base_url="https://api.groq.com/openai/v1"
-            )
-            return client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text}
-                ],
-                temperature=0.3,
-                max_tokens=1000,
-            )
+            ) as client:
+                return client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text}
+                    ],
+                    temperature=0.3,
+                    max_tokens=1000,
+                )
         
         response = await asyncio.wait_for(
             asyncio.to_thread(call_groq),
@@ -266,19 +306,19 @@ async def analyze_with_mistral(text: str, language: str = "ru") -> Optional[Dict
     try:
         system_prompt = get_system_prompt(language)
         def call_mistral():
-            client = OpenAI(
+            with OpenAI(
                 api_key=MISTRAL_API_KEY,
                 base_url="https://api.mistral.ai/v1"
-            )
-            return client.chat.completions.create(
-                model=MISTRAL_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text}
-                ],
-                temperature=0.3,
-                max_tokens=1000,
-            )
+            ) as client:
+                return client.chat.completions.create(
+                    model=MISTRAL_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text}
+                    ],
+                    temperature=0.3,
+                    max_tokens=1000,
+                )
         
         response = await asyncio.wait_for(
             asyncio.to_thread(call_mistral),
@@ -362,19 +402,19 @@ async def analyze_with_deepseek(text: str, language: str = "ru") -> Optional[Dic
     try:
         system_prompt = get_system_prompt(language)
         def call_deepseek():
-            client = OpenAI(
+            with OpenAI(
                 api_key=DEEPSEEK_API_KEY,
                 base_url="https://api.deepseek.com/beta"
-            )
-            return client.chat.completions.create(
-                model=DEEPSEEK_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text}
-                ],
-                temperature=0.3,
-                max_tokens=1000,
-            )
+            ) as client:
+                return client.chat.completions.create(
+                    model=DEEPSEEK_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text}
+                    ],
+                    temperature=0.3,
+                    max_tokens=1000,
+                )
         
         response = await asyncio.wait_for(
             asyncio.to_thread(call_deepseek),
@@ -426,6 +466,7 @@ async def analyze_news(
         - processing_time_ms: Processing time
     """
     start_time = datetime.now(timezone.utc)
+    normalized_language = normalize_language(language)
     
     # Sanitize input
     try:
@@ -441,13 +482,14 @@ async def analyze_news(
         }
     
     # Check cache
-    text_hash = hash_text(clean_text)
-    if cache:
+    text_hash = make_analysis_cache_key(clean_text, normalized_language)
+    if cache is not None:
         cached_result = cache.get(text_hash)
         if cached_result:
             logger.info(f"💾 Cache HIT: {text_hash[:8]}")
-            cached_result["cached"] = True
-            return cached_result
+            response = dict(cached_result)
+            response["cached"] = True
+            return response
     
     logger.info(f"🔄 Analyzing with fallback chain: {len(clean_text)} chars | User: {user_id}")
     ai_request_start_time = time.time()
@@ -466,7 +508,9 @@ async def analyze_news(
     for provider_name, provider_func in providers:
         try:
             logger.info(f"↔️ Trying {provider_name}...")
-            result = await provider_func(clean_text, language=language)
+            result = await provider_func(
+                clean_text, language=normalized_language
+            )
             
             if result:
                 processing_time = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
@@ -480,7 +524,7 @@ async def analyze_news(
                 }
                 
                 # Cache result
-                if cache:
+                if cache is not None:
                     cache[text_hash] = {
                         k: v for k, v in response.items() if k != "cached"
                     }
@@ -505,7 +549,9 @@ async def analyze_news(
     except Exception:
         logger.exception("AI analytics integration failed")
     processing_time = (datetime.now(timezone.utc) - start_time).total_seconds() * 1000
-    fallback = fallback_analysis(clean_text)
+    fallback = fallback_analysis(
+        clean_text, language=normalized_language
+    )
     
     return {
         "simplified_text": fallback["summary_text"],

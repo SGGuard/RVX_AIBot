@@ -137,6 +137,96 @@ def test_teaching_unexpected_provider_exception_records_error(event_store, monke
     assert sorted(_event_types(event_store)) == ["ai_error", "ai_request"]
 
 
+
+def test_news_language_normalization_and_cache_keys():
+    normalize = embedded_news_analyzer.normalize_language
+    make_key = embedded_news_analyzer.make_analysis_cache_key
+
+    assert normalize("uk") == "uk"
+    assert normalize("ua") == "uk"
+    assert normalize("ukrainian") == "uk"
+    assert normalize("українська") == "uk"
+    assert normalize("ru") == "ru"
+    assert normalize("unknown") == "ru"
+    assert make_key("Bitcoin news", "ru") != make_key("Bitcoin news", "uk")
+    assert make_key("Bitcoin news", "ua") == make_key("Bitcoin news", "uk")
+
+
+def test_news_cache_is_language_aware_and_reuses_same_language(
+    event_store, monkeypatch
+):
+    calls = []
+
+    async def fake_groq(text, language="ru"):
+        calls.append(language)
+        return {
+            "summary_text": (
+                f"Detailed test analysis in {language} for the supplied "
+                "cryptocurrency news, with sufficient content for validation."
+            ),
+            "impact_points": [f"Test impact in {language}"],
+        }
+
+    monkeypatch.setattr(embedded_news_analyzer, "analyze_with_groq", fake_groq)
+
+    cache = {}
+    news = "Bitcoin market news for language cache testing"
+
+    russian = asyncio.run(
+        embedded_news_analyzer.analyze_news(news, user_id=801, cache=cache, language="ru")
+    )
+    ukrainian = asyncio.run(
+        embedded_news_analyzer.analyze_news(news, user_id=802, cache=cache, language="uk")
+    )
+    russian_cached = asyncio.run(
+        embedded_news_analyzer.analyze_news(news, user_id=803, cache=cache, language="ru")
+    )
+
+    assert calls == ["ru", "uk"]
+    assert russian["provider"] == "groq"
+    assert ukrainian["provider"] == "groq"
+    assert russian["simplified_text"] != ukrainian["simplified_text"]
+    assert russian_cached["cached"] is True
+    assert russian_cached["simplified_text"] == russian["simplified_text"]
+    assert len(cache) == 2
+
+    russian_key = embedded_news_analyzer.make_analysis_cache_key(news, "ru")
+    assert "cached" not in cache[russian_key]
+
+
+def test_news_fallback_is_localized_and_does_not_claim_market_impact(
+    event_store, monkeypatch
+):
+    async def unavailable_provider(*args, **kwargs):
+        return None
+
+    for provider_name in (
+        "analyze_with_groq",
+        "analyze_with_mistral",
+        "analyze_with_deepseek",
+        "analyze_with_gemini",
+    ):
+        monkeypatch.setattr(
+            embedded_news_analyzer, provider_name, unavailable_provider
+        )
+
+    result = asyncio.run(
+        embedded_news_analyzer.analyze_news(
+            "Bitcoin market news for fallback testing",
+            user_id=804,
+            language="uk",
+        )
+    )
+
+    assert result["provider"] == "fallback"
+    assert "недоступний" in result["simplified_text"]
+    assert "не визначено" in " ".join(result["impact_points"])
+    assert "AI-аналіз не виконано." in result["impact_points"]
+    assert not any(
+        "volatility" in point.lower() or "волатильність" in point.lower()
+        for point in result["impact_points"]
+    )
+
 def _async_result(value):
     async def result():
         return value

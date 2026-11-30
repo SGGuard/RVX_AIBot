@@ -1,7 +1,7 @@
 """Message and API response schemas."""
 
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List
 
 
@@ -12,8 +12,7 @@ class MessageSchema(BaseModel):
     message_type: str = Field(default="text", pattern="^(text|news|question)$")
     timestamp: datetime = Field(default_factory=datetime.now)
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AnalysisResponseSchema(BaseModel):
@@ -24,5 +23,4 @@ class AnalysisResponseSchema(BaseModel):
     educational_context: Optional[str] = None
     xp_earned: int = Field(default=0, ge=0)
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

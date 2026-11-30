@@ -1,19 +1,18 @@
 """Lesson-related Pydantic schemas."""
 
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List
 
 
 class QuizQuestionSchema(BaseModel):
     """Quiz question schema."""
     question: str
-    options: List[str] = Field(..., min_items=2, max_items=4)
+    options: List[str] = Field(..., min_length=2, max_length=4)
     correct_answer: str
     explanation: Optional[str] = None
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LessonSchema(BaseModel):
@@ -28,8 +27,7 @@ class LessonSchema(BaseModel):
     estimated_time_minutes: int = Field(default=10, ge=1)
     quiz: Optional[List[QuizQuestionSchema]] = None
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LessonProgressSchema(BaseModel):
@@ -43,5 +41,4 @@ class LessonProgressSchema(BaseModel):
     quiz_passed: Optional[bool] = None
     attempts: int = Field(default=0, ge=0)
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
