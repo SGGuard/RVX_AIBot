@@ -6,7 +6,7 @@ Ollama Local LLM Integration Module
 
 Функциональность:
 - Асинхронное подключение к Ollama API (http://localhost:11434)
-- Автоматические повторы при ошибках
+- Ограниченное время ожидания запросов
 - Кеширование результатов
 - Fallback на облачные провайдеры если Ollama недоступна
 """
@@ -17,7 +17,6 @@ import logging
 from typing import Optional, Dict, Any
 from datetime import datetime
 import httpx
-from tenacity import retry, stop_after_attempt, wait_exponential
 
 logger = logging.getLogger("Ollama")
 
@@ -37,7 +36,7 @@ class OllamaClient:
         Args:
             base_url: URL где запущена Ollama (по умолчанию localhost:11434)
             model: Имя модели для использования (по умолчанию qwen2.5)
-            timeout: Таймаут для запросов в секундах
+            timeout: Optional per-request timeout in seconds
             enable_cache: Включить ли кеширование результатов
         """
         self.base_url = base_url.rstrip('/')
@@ -49,10 +48,9 @@ class OllamaClient:
         self.health_endpoint = f"{self.base_url}/api/tags"
         self.is_available = False
         
-        logger.info(f"📦 Ollama Client инициализирован: {self.base_url}")
-        logger.info(f"   Модель: {self.model}")
-        logger.info(f"   Таймаут: {self.timeout}s")
-        logger.info(f"   Кеш: {'✅ включён' if self.enable_cache else '❌ отключён'}")
+        logger.info("Ollama client initialized")
+        logger.info("Ollama model configured: %s", self.model)
+        logger.info("Ollama request timeout: %ss", self.timeout)
     
     async def check_health(self) -> bool:
         """
@@ -84,8 +82,10 @@ class OllamaClient:
                     self.is_available = False
                     return False
                     
-        except Exception as e:
-            logger.error(f"❌ Ошибка при проверке Ollama: {type(e).__name__}: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error("Ollama health check failed (%s)", type(error).__name__)
             self.is_available = False
             return False
     
@@ -135,18 +135,14 @@ class OllamaClient:
             del self.cache[oldest_key]
             logger.debug(f"🧹 Кеш переполнен, удалена старая запись")
     
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        reraise=True
-    )
     async def generate(
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 1500,
-        stream: bool = False
+        stream: bool = False,
+        timeout: Optional[float] = None,
     ) -> str:
         """
         Генерирует текст используя Ollama.
@@ -157,6 +153,7 @@ class OllamaClient:
             temperature: Творческость ответа (0=детерминированный, 1=случайный)
             max_tokens: Максимальное количество токенов в ответе
             stream: Использовать ли потоковый ответ
+            timeout: Optional maximum duration for this request
             
         Returns:
             Сгенерированный текст
@@ -175,8 +172,12 @@ class OllamaClient:
         if system_prompt:
             full_prompt = f"{system_prompt}\n\n{prompt}"
         
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout * 2) as client:
+        effective_timeout = min(self.timeout, timeout) if timeout is not None else self.timeout
+        if effective_timeout <= 0:
+            raise ValueError("timeout must be positive")
+
+        async def send_request() -> str:
+            async with httpx.AsyncClient(timeout=effective_timeout) as client:
                 payload = {
                     "model": self.model,
                     "prompt": full_prompt,
@@ -199,9 +200,13 @@ class OllamaClient:
                     response_text = ""
                     async with client.stream('POST', self.api_endpoint, json=payload) as response:
                         if response.status_code != 200:
-                            error = await response.text()
-                            logger.error(f"❌ Ollama вернула ошибку {response.status_code}: {error}")
-                            raise RuntimeError(f"Ollama error: {error}")
+                            logger.warning(
+                                "Ollama returned HTTP %s",
+                                response.status_code,
+                            )
+                            raise RuntimeError(
+                                f"Ollama HTTP {response.status_code}"
+                            )
                         
                         async for line in response.aiter_lines():
                             if line:
@@ -215,25 +220,39 @@ class OllamaClient:
                     response = await client.post(self.api_endpoint, json=payload)
                     
                     if response.status_code != 200:
-                        logger.error(f"❌ Ollama вернула ошибку {response.status_code}")
+                        logger.warning(
+                            "Ollama returned HTTP %s",
+                            response.status_code,
+                        )
                         raise RuntimeError(f"Ollama HTTP {response.status_code}")
                     
                     data = response.json()
                     response_text = data.get('response', '')
-                
-                logger.info(f"✅ Ollama ответила успешно")
-                logger.debug(f"   Размер ответа: {len(response_text)} символов")
-                
-                # Сохраняем в кеш
-                self._save_to_cache(prompt, response_text)
-                
-                return response_text.strip()
-                
-        except asyncio.TimeoutError:
-            logger.error(f"⏱️ Timeout при запросе к Ollama ({self.timeout}s)")
+
+                return response_text
+
+        try:
+            response_text = await asyncio.wait_for(
+                send_request(),
+                timeout=effective_timeout,
+            )
+            if not isinstance(response_text, str):
+                raise ValueError("Ollama returned a non-text response")
+
+            logger.info("Ollama generation completed")
+            logger.debug("Ollama response received (characters=%s)", len(response_text))
+            self._save_to_cache(prompt, response_text)
+            return response_text.strip()
+        except asyncio.CancelledError:
             raise
-        except Exception as e:
-            logger.error(f"❌ Ошибка Ollama: {type(e).__name__}: {e}")
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Ollama request timed out (timeout=%ss)",
+                effective_timeout,
+            )
+            raise
+        except Exception as error:
+            logger.error("Ollama generation failed (%s)", type(error).__name__)
             raise
     
     async def analyze_code(
@@ -413,6 +432,8 @@ async def generate_with_ollama(
             temperature=temperature,
             max_tokens=max_tokens
         )
-    except Exception as e:
-        logger.error(f"❌ Ошибка при генерации через Ollama: {e}")
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        logger.error("Ollama generation helper failed (%s)", type(error).__name__)
         return None

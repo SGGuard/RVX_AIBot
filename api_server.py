@@ -1,20 +1,27 @@
 import os
 import sys
 import logging
-import math
 import json
+import binascii
+import struct
+import math
 import re
 import hashlib
 import hmac
 import asyncio
 import base64
+import threading
 import ipaddress
 import secrets
 import socket
-import time
+import warnings
+from io import BytesIO
+from email.parser import HeaderParser
+from email.policy import default as email_policy
 from typing import Optional, Any, Dict, List, AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from urllib.parse import urljoin
 
 # ============================================================================
@@ -27,25 +34,32 @@ if os.getenv('RAILWAY_ENVIRONMENT') or os.getenv('RAILWAY_PROJECT_ID'):
     sys.exit(1)
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status, Query
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.requests import ClientDisconnect
+from starlette.routing import Match
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from pydantic import BaseModel, Field, field_validator, model_validator
+from PIL import Image, UnidentifiedImageError
 from dotenv import load_dotenv
 from starlette.concurrency import run_in_threadpool
-from tenacity import retry, stop_after_attempt, wait_exponential
 import aiohttp
 import httpx
 from yarl import URL
 
 # DeepSeek AI (OpenAI compatible) + Google Gemini
-from openai import OpenAI
+from openai import APIError as OpenAIAPIError
+from openai import AsyncOpenAI
 from google import genai
+from google.genai.errors import APIError as GeminiAPIError
+from google.genai import types
 
 # 🎯 OLLAMA LOCAL LLM (v1.0) - локальная LLM без интернета!
 from ollama_client import initialize_ollama, get_ollama_client
 
 # TIER 1 Optimizations (v0.22.0)
-from tier1_optimizations import cache_manager, structured_logger
+from tier1_optimizations import cache_manager
 
 # Limited Cache (v1.0) - исправление утечки памяти
 from limited_cache import LimitedCache
@@ -60,8 +74,43 @@ from prometheus_client import (
 from prometheus_metrics import (
     record_request, record_error, record_cache_hit, record_cache_miss,
     record_rate_limit, record_fallback,
+    record_http_request,
     set_provider_availability, record_provider_latency, set_uptime, set_cache_size,
-    MetricsTracker
+    MetricsTracker, record_ai_usage, record_ai_budget_rejected,
+    record_cache_operation, record_deduplication,
+    record_ai_provider_outcome,
+    record_ai_operation,
+    record_ai_provider_calls_avoided,
+    record_ai_deadline_expiration,
+    record_ai_limiter_rejection,
+)
+from ai_circuit_breaker import (
+    build_circuit_registry,
+    classify_provider_error,
+)
+from ai_request_deadline import (
+    AIDeadlineExpired,
+    AIRequestDeadline,
+    build_ai_operation_timeout,
+)
+from prometheus_metrics import (
+    record_ai_circuit_transition,
+    record_ai_circuit_skipped,
+    record_ai_circuit_probe,
+)
+from ai_usage_budget import (
+    AIUsageBudgetRejected,
+    AIUsageBudgetUnavailable,
+    UsageMetadata,
+    build_ai_usage_budget,
+    create_sync_redis_client,
+    extract_usage_metadata,
+)
+from ai_response_cache import (
+    CacheUnavailable,
+    RedisDeduplicator,
+    RedisResponseCache,
+    create_async_redis_client,
 )
 
 # Drops Tracker - для информации о дропах и активностях (v0.15.0)
@@ -77,9 +126,15 @@ from security_manager import security_manager, SECURITY_HEADERS
 from api_auth_manager import api_key_manager, init_auth_database
 from audit_logger import audit_logger
 from secrets_manager import get_safe_logger
-from security_middleware import (
-    RateLimiter,
-    get_client_ip,
+from security_middleware import get_client_ip
+from rvx_rate_limiter import (
+    RedisRateLimiter,
+    RedisRateLimiterUnavailable,
+    create_redis_client,
+)
+from operation_limiter import (
+    OperationCapacityUnavailable,
+    OperationLimiter,
 )
 
 # =============================================================================
@@ -102,11 +157,11 @@ try:
     validate_config(require_bot=False)
     logger.info("✅ API Configuration validation PASSED")
 except ValueError as e:
-    logger.critical(f"❌ Configuration validation FAILED: {e}")
+    logger.critical("Configuration validation failed (%s)", type(e).__name__)
     logger.critical("🛑 API cannot start with invalid configuration. Fix the errors above and retry.")
     sys.exit(1)
 except Exception as e:
-    logger.error(f"⚠️ Unexpected error during config validation: {e}")
+    logger.error("Unexpected configuration validation error (%s)", type(e).__name__)
     # Continue anyway - don't force exit on unexpected errors
 
 # =============================================================================
@@ -123,6 +178,33 @@ def get_error_id() -> str:
     """Генерирует уникальный ID ошибки для логирования без раскрытия стека."""
     import uuid
     return str(uuid.uuid4())[:8]
+
+
+def resolve_request_id() -> str:
+    """Create an opaque request ID instead of trusting caller-supplied values."""
+    return secrets.token_hex(16)
+
+
+def get_observability_route(request: Request) -> str:
+    route = getattr(request.scope.get("route"), "path", None)
+    if isinstance(route, str):
+        return route
+
+    for candidate in app.router.routes:
+        match, _ = candidate.matches(request.scope)
+        if match == Match.FULL:
+            return candidate.path
+    return "<unmatched>"
+
+
+def set_observability_error(
+    request: Request,
+    category: str,
+    error: Optional[BaseException] = None,
+) -> None:
+    request.state.observability_error_category = category
+    if error is not None:
+        request.state.observability_error_type = type(error).__name__
 
 # DeepSeek конфигурация (основной AI провайдер)
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
@@ -153,21 +235,402 @@ RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))  # секунд
 RATE_LIMIT_PER_IP = os.getenv("RATE_LIMIT_PER_IP", "true").lower() == "true"
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "3600"))  # 1 час по умолчанию
 CACHE_CLEANUP_INTERVAL = int(os.getenv("CACHE_CLEANUP_INTERVAL", "300"))  # 5 минут
+MAX_REQUEST_BODY_BYTES = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(100 * 1024)))
+REQUEST_BODY_TIMEOUT_SECONDS = float(
+    os.getenv("REQUEST_BODY_TIMEOUT_SECONDS", "30")
+)
+MAX_CONCURRENT_IMAGE_VALIDATIONS = int(
+    os.getenv("MAX_CONCURRENT_IMAGE_VALIDATIONS", "2")
+)
+MAX_CONCURRENT_IMAGE_OPERATIONS = int(
+    os.getenv("MAX_CONCURRENT_IMAGE_OPERATIONS", "4")
+)
+MAX_CONCURRENT_AI_OPERATIONS = int(
+    os.getenv("MAX_CONCURRENT_AI_OPERATIONS", "8")
+)
+AI_CACHE_ENABLED = os.getenv("AI_CACHE_ENABLED", "true").lower() == "true"
+AI_CACHE_TTL_NEWS_SECONDS = int(
+    os.getenv("AI_CACHE_TTL_NEWS_SECONDS", "3600")
+)
+AI_CACHE_TTL_IMAGE_SECONDS = int(
+    os.getenv("AI_CACHE_TTL_IMAGE_SECONDS", "900")
+)
+AI_CACHE_MAX_ENTRY_BYTES = int(
+    os.getenv("AI_CACHE_MAX_ENTRY_BYTES", str(64 * 1024))
+)
+AI_DEDUP_WAIT_SECONDS = float(
+    os.getenv("AI_DEDUP_WAIT_SECONDS", "5")
+)
+AI_DEDUP_LOCK_TTL_SECONDS = int(
+    os.getenv("AI_DEDUP_LOCK_TTL_SECONDS", "30")
+)
+
+if MAX_REQUEST_BODY_BYTES <= 0:
+    raise ValueError("MAX_REQUEST_BODY_BYTES must be positive")
+if (
+    not math.isfinite(REQUEST_BODY_TIMEOUT_SECONDS)
+    or REQUEST_BODY_TIMEOUT_SECONDS <= 0
+):
+    raise ValueError("REQUEST_BODY_TIMEOUT_SECONDS must be finite and positive")
+if not 1 <= MAX_CONCURRENT_IMAGE_VALIDATIONS <= 8:
+    raise ValueError("MAX_CONCURRENT_IMAGE_VALIDATIONS must be between 1 and 8")
+if not 1 <= MAX_CONCURRENT_IMAGE_OPERATIONS <= 32:
+    raise ValueError("MAX_CONCURRENT_IMAGE_OPERATIONS must be between 1 and 32")
+if not 1 <= MAX_CONCURRENT_AI_OPERATIONS <= 64:
+    raise ValueError("MAX_CONCURRENT_AI_OPERATIONS must be between 1 and 64")
+if not 1 <= AI_CACHE_TTL_NEWS_SECONDS <= 24 * 60 * 60:
+    raise ValueError("AI_CACHE_TTL_NEWS_SECONDS must be between 1 and 86400")
+if not 1 <= AI_CACHE_TTL_IMAGE_SECONDS <= 24 * 60 * 60:
+    raise ValueError("AI_CACHE_TTL_IMAGE_SECONDS must be between 1 and 86400")
+if not 1024 <= AI_CACHE_MAX_ENTRY_BYTES <= 1024 * 1024:
+    raise ValueError("AI_CACHE_MAX_ENTRY_BYTES must be between 1024 and 1048576")
+if not math.isfinite(AI_DEDUP_WAIT_SECONDS) or not 0.1 <= AI_DEDUP_WAIT_SECONDS <= 30:
+    raise ValueError("AI_DEDUP_WAIT_SECONDS must be between 0.1 and 30")
+if not 1 <= AI_DEDUP_LOCK_TTL_SECONDS <= 300:
+    raise ValueError("AI_DEDUP_LOCK_TTL_SECONDS must be between 1 and 300")
+
+JSON_BODY_PATHS = frozenset(
+    {
+        "/auth/verify_api_key",
+        "/explain_news",
+        "/analyze_image",
+        "/teach_lesson",
+    }
+)
+BODY_GUARD_EXCLUDED_PATHS = frozenset(
+    {"/health", "/docs", "/redoc", "/openapi.json"}
+)
+MAX_JSON_NESTING_DEPTH = 16
+MAX_JSON_COLLECTION_ITEMS = 256
+MAX_JSON_NODES = 2048
+
+
+class RequestBodyGuardMiddleware:
+    """Bound and validate HTTP request bodies before FastAPI parses them."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        max_body_bytes: int,
+        body_timeout_seconds: float,
+        json_body_paths: frozenset[str] = JSON_BODY_PATHS,
+        excluded_paths: frozenset[str] = BODY_GUARD_EXCLUDED_PATHS,
+    ) -> None:
+        if max_body_bytes <= 0:
+            raise ValueError("max_body_bytes must be positive")
+        if not math.isfinite(body_timeout_seconds) or body_timeout_seconds <= 0:
+            raise ValueError("body_timeout_seconds must be finite and positive")
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+        self.body_timeout_seconds = body_timeout_seconds
+        self.json_body_paths = json_body_paths
+        self.excluded_paths = excluded_paths
+
+    @staticmethod
+    def _header_values(scope: Scope, name: bytes) -> list[bytes]:
+        return [
+            value
+            for header_name, value in scope.get("headers", [])
+            if header_name.lower() == name
+        ]
+
+    @staticmethod
+    def _content_length_status(
+        values: list[bytes],
+        max_body_bytes: int,
+    ) -> tuple[int | None, int | None]:
+        if not values:
+            return None, None
+        if len(values) != 1:
+            return None, status.HTTP_400_BAD_REQUEST
+
+        value = values[0].strip(b" \t")
+        if (
+            not value
+            or any(digit < ord("0") or digit > ord("9") for digit in value)
+        ):
+            return None, status.HTTP_400_BAD_REQUEST
+
+        normalized = value.lstrip(b"0") or b"0"
+        limit = str(max_body_bytes).encode("ascii")
+        if len(normalized) > len(limit) or (
+            len(normalized) == len(limit) and normalized > limit
+        ):
+            return None, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        return int(normalized), None
+
+    @staticmethod
+    def _content_type_status(values: list[bytes]) -> int | None:
+        if not values:
+            return status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+        if len(values) != 1:
+            return status.HTTP_400_BAD_REQUEST
+
+        try:
+            value = values[0].decode("ascii")
+            if "\r" in value or "\n" in value:
+                return status.HTTP_400_BAD_REQUEST
+            parsed = HeaderParser(policy=email_policy).parsestr(
+                f"Content-Type: {value}\n\n"
+            )["Content-Type"]
+        except (UnicodeDecodeError, ValueError):
+            return status.HTTP_400_BAD_REQUEST
+
+        if parsed is None or parsed.defects:
+            return status.HTTP_400_BAD_REQUEST
+        media_type = parsed.content_type.lower()
+        if media_type == "application/json" or (
+            media_type.startswith("application/")
+            and media_type.endswith("+json")
+        ):
+            return None
+        return status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+
+    @staticmethod
+    def _json_structure_is_bounded(value: Any) -> bool:
+        pending = [(value, 0)]
+        visited_nodes = 0
+        while pending:
+            item, depth = pending.pop()
+            visited_nodes += 1
+            if visited_nodes > MAX_JSON_NODES:
+                return False
+
+            if isinstance(item, dict):
+                if len(item) > MAX_JSON_COLLECTION_ITEMS:
+                    return False
+                if item and depth >= MAX_JSON_NESTING_DEPTH:
+                    return False
+                pending.extend((child, depth + 1) for child in item.values())
+            elif isinstance(item, list):
+                if len(item) > MAX_JSON_COLLECTION_ITEMS:
+                    return False
+                if item and depth >= MAX_JSON_NESTING_DEPTH:
+                    return False
+                pending.extend((child, depth + 1) for child in item)
+        return True
+
+    @staticmethod
+    async def _reject(
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        status_code: int,
+        message: str,
+    ) -> None:
+        content: dict[str, Any] = {"simplified_text": message}
+        if status_code != status.HTTP_413_REQUEST_ENTITY_TOO_LARGE:
+            content.update({"cached": False, "processing_time_ms": None})
+        response = JSONResponse(status_code=status_code, content=content)
+        await response(scope, receive, send)
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] != "http" or scope.get("path") in self.excluded_paths:
+            await self.app(scope, receive, send)
+            return
+
+        content_length_values = self._header_values(scope, b"content-length")
+        transfer_encoding_values = self._header_values(
+            scope,
+            b"transfer-encoding",
+        )
+        if transfer_encoding_values and content_length_values:
+            await self._reject(
+                scope,
+                receive,
+                send,
+                status.HTTP_400_BAD_REQUEST,
+                "Invalid request headers",
+            )
+            return
+
+        content_length, error_status = self._content_length_status(
+            content_length_values,
+            self.max_body_bytes,
+        )
+        if error_status is not None:
+            message = (
+                "Request too large"
+                if error_status == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+                else "Invalid request headers"
+            )
+            await self._reject(scope, receive, send, error_status, message)
+            return
+
+        if len(transfer_encoding_values) > 1 or any(
+            value.strip().lower() != b"chunked"
+            for value in transfer_encoding_values
+        ):
+            await self._reject(
+                scope,
+                receive,
+                send,
+                status.HTTP_400_BAD_REQUEST,
+                "Invalid request headers",
+            )
+            return
+
+        has_declared_body = (
+            (content_length is not None and content_length > 0)
+            or bool(transfer_encoding_values)
+        )
+        expects_json = (
+            scope.get("method") == "POST"
+            and scope.get("path") in self.json_body_paths
+        )
+        content_type_checked = False
+        if has_declared_body and expects_json:
+            content_type_status = self._content_type_status(
+                self._header_values(scope, b"content-type")
+            )
+            if content_type_status is not None:
+                message = (
+                    "Invalid Content-Type"
+                    if content_type_status == status.HTTP_400_BAD_REQUEST
+                    else "Unsupported Media Type"
+                )
+                await self._reject(
+                    scope,
+                    receive,
+                    send,
+                    content_type_status,
+                    message,
+                )
+                return
+            content_type_checked = True
+
+        body = bytearray()
+        deadline = asyncio.get_running_loop().time() + self.body_timeout_seconds
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                await self._reject(
+                    scope,
+                    receive,
+                    send,
+                    status.HTTP_408_REQUEST_TIMEOUT,
+                    "Request body timed out",
+                )
+                return
+            try:
+                message = await asyncio.wait_for(receive(), timeout=remaining)
+            except asyncio.TimeoutError:
+                await self._reject(
+                    scope,
+                    receive,
+                    send,
+                    status.HTTP_408_REQUEST_TIMEOUT,
+                    "Request body timed out",
+                )
+                return
+
+            if message["type"] == "http.disconnect":
+                raise ClientDisconnect()
+            if message["type"] != "http.request":
+                continue
+
+            chunk = message.get("body", b"")
+            if chunk and not content_type_checked:
+                if expects_json:
+                    content_type_status = self._content_type_status(
+                        self._header_values(scope, b"content-type")
+                    )
+                    if content_type_status is not None:
+                        message_text = (
+                            "Invalid Content-Type"
+                            if content_type_status == status.HTTP_400_BAD_REQUEST
+                            else "Unsupported Media Type"
+                        )
+                        await self._reject(
+                            scope,
+                            receive,
+                            send,
+                            content_type_status,
+                            message_text,
+                        )
+                        return
+                content_type_checked = True
+
+            if len(body) + len(chunk) > self.max_body_bytes:
+                await self._reject(
+                    scope,
+                    receive,
+                    send,
+                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    "Request too large",
+                )
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        if content_length is not None and len(body) != content_length:
+            await self._reject(
+                scope,
+                receive,
+                send,
+                status.HTTP_400_BAD_REQUEST,
+                "Invalid request body length",
+            )
+            return
+
+        body_bytes = bytes(body)
+        if expects_json:
+            parsed_payload = None
+            if body_bytes:
+                try:
+                    parsed_payload = json.loads(body_bytes)
+                except (ValueError, RecursionError):
+                    await self._reject(
+                        scope,
+                        receive,
+                        send,
+                        status.HTTP_400_BAD_REQUEST,
+                        "Invalid JSON",
+                    )
+                    return
+            if (
+                not isinstance(parsed_payload, dict)
+                or not self._json_structure_is_bounded(parsed_payload)
+            ):
+                await self._reject(
+                    scope,
+                    receive,
+                    send,
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "Request validation failed",
+                )
+                return
+
+        body_sent = False
+
+        async def replay_receive() -> Message:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {
+                    "type": "http.request",
+                    "body": body_bytes,
+                    "more_body": False,
+                }
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
 
 # Глобальные переменные
-deepseek_client: Optional[OpenAI] = None  # DeepSeek API (основной)
+deepseek_client: Optional[AsyncOpenAI] = None  # DeepSeek API (основной)
 client: Optional[genai.Client] = None  # Gemini API (резервный)
 request_counter = {"total": 0, "success": 0, "errors": 0, "fallback": 0, "rate_limited": 0}
 response_cache = LimitedCache(max_size=1000, ttl_seconds=3600)  # ✅ ИСПРАВЛЕНО: LRU + TTL
-ip_request_history: Dict[str, list] = {}  # Для rate limiting по IP
 
 # CRITICAL FIX #1 & #2: Asyncio locks для синхронизации глобального состояния в async контексте
 _client_lock: asyncio.Lock = None  # Инициализируется в lifespan
 _deepseek_client_lock: asyncio.Lock = None  # Инициализируется в lifespan
-_rate_limit_lock: asyncio.Lock = None  # Инициализируется в lifespan
-
-# Security middleware instances
-rate_limiter = RateLimiter(requests_per_minute=100, window_seconds=60)
 
 # =============================================================================
 # МОДЕЛИ ДАННЫХ
@@ -182,27 +645,36 @@ class NewsPayload(BaseModel):
     def validate_and_sanitize(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("Текст не может быть пустым")
-        return sanitize_input(v.strip())
+        sanitized = sanitize_input(v.strip())
+        if len(sanitized.strip()) < 10:
+            raise ValueError("Текст слишком короткий после проверки")
+        return sanitized
 
 class TeachingPayload(BaseModel):
     """Входные данные для создания урока."""
     topic: str = Field(..., min_length=2, max_length=100)
-    difficulty_level: str = Field(default="beginner")
+    difficulty_level: str = Field(default="beginner", min_length=1, max_length=12)
     
     @field_validator('topic')
     @classmethod
     def validate_topic(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("Тема не может быть пустой")
-        return v.strip().lower()
+        normalized = v.strip().lower()
+        if not 2 <= len(normalized) <= 100:
+            raise ValueError("Тема должна содержать от 2 до 100 символов")
+        return normalized
     
-    @field_validator('difficulty_level')
+    @field_validator('difficulty_level', mode='before')
     @classmethod
-    def validate_difficulty(cls, v: str) -> str:
+    def validate_difficulty(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            raise ValueError("Уровень должен быть строкой")
         valid_levels = ["beginner", "intermediate", "advanced", "expert"]
-        if v.lower() not in valid_levels:
+        normalized = v.strip().lower()
+        if normalized not in valid_levels:
             raise ValueError(f"Уровень должен быть одним из: {', '.join(valid_levels)}")
-        return v.lower()
+        return normalized
 
 class SimplifiedResponse(BaseModel):
     """Ответ API с анализом."""
@@ -295,21 +767,67 @@ class LeaderboardResponse(BaseModel):
     cached: bool = False
     timestamp: str = ""
 
+MAX_IMAGE_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_BASE64_CHARS = 5_000_000
+MAX_IMAGE_DIMENSION = 16_384
+MAX_IMAGE_PIXELS = 20_000_000
+MAX_IMAGE_FRAMES = 100
+MAX_IMAGE_DECODED_BYTES = 128 * 1024 * 1024
+_IMAGE_VALIDATION_SLOTS = threading.BoundedSemaphore(
+    MAX_CONCURRENT_IMAGE_VALIDATIONS
+)
+_IMAGE_OPERATION_LIMITER = OperationLimiter(
+    MAX_CONCURRENT_IMAGE_OPERATIONS,
+    "image",
+)
+_AI_OPERATION_LIMITER = OperationLimiter(
+    MAX_CONCURRENT_AI_OPERATIONS,
+    "AI",
+)
+SUPPORTED_IMAGE_MIME_TYPES = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "GIF": "image/gif",
+    "WEBP": "image/webp",
+}
+
+
+class ImageInputError(ValueError):
+    """Base error for invalid image data supplied to the API."""
+
+
+class ImageTooLargeError(ImageInputError):
+    """Raised when an image exceeds a configured source or decode limit."""
+
+
+class UnsupportedImageFormatError(ImageInputError):
+    """Raised when the actual image format is not supported."""
+
+
 class ImagePayload(BaseModel):
     """Входные данные для анализа изображения."""
     image_url: Optional[str] = Field(None, description="URL изображения")
-    image_base64: Optional[str] = Field(None, description="Изображение в формате base64")
+    image_base64: Optional[str] = Field(
+        None,
+        description="Изображение в формате base64",
+        max_length=MAX_IMAGE_BASE64_CHARS,
+    )
     context: Optional[str] = Field(None, description="Дополнительный контекст", max_length=500)
     
     @model_validator(mode='before')
     @classmethod
-    def validate_image_source(cls, values: dict) -> dict:
+    def validate_image_source(cls, values: Any) -> dict:
         """CRITICAL FIX #15: Ensure at least one image source is provided."""
+        if not isinstance(values, dict):
+            raise ValueError("Invalid image payload")
+
         image_url = values.get('image_url')
         image_base64 = values.get('image_base64')
         
         if not image_url and not image_base64:
             raise ValueError("Either image_url or image_base64 must be provided")
+        if image_url and image_base64:
+            raise ValueError("Provide either image_url or image_base64, not both")
         
         # Validate URL format if provided
         if image_url:
@@ -319,13 +837,27 @@ class ImagePayload(BaseModel):
         
         # Validate base64 format if provided
         if image_base64:
-            if not isinstance(image_base64, str) or len(image_base64) > 5_000_000:
-                raise ValueError("Invalid image_base64: must be string and <= 5MB")
-            # Basic base64 validation
+            if (
+                not isinstance(image_base64, str)
+                or len(image_base64) > MAX_IMAGE_BASE64_CHARS
+            ):
+                raise ValueError(
+                    "Invalid image_base64: encoded data exceeds the size limit"
+                )
+            if not image_base64.strip():
+                raise ValueError("Invalid image_base64: data is empty")
             if not all(c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \n\t' for c in image_base64):
                 raise ValueError("Invalid image_base64: contains invalid characters")
         
         return values
+
+    @field_validator("context")
+    @classmethod
+    def sanitize_context(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        sanitized = sanitize_input(value.strip())
+        return sanitized or None
 
 
 _IPV6_TRANSITION_NETWORKS = (
@@ -334,7 +866,6 @@ _IPV6_TRANSITION_NETWORKS = (
     ipaddress.ip_network("2002::/16"),
     ipaddress.ip_network("2001::/32"),
 )
-MAX_IMAGE_DOWNLOAD_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_REDIRECTS = 3
 
 
@@ -392,6 +923,87 @@ def validate_image_url(image_url: str) -> URL:
             raise ValueError("Image URL must not target a non-public IP address")
 
     return parsed_url
+
+
+def validate_image_data(image_data: bytes) -> tuple[bytes, str]:
+    """Validate encoded size, decoded dimensions, frames, and actual format."""
+    if not image_data:
+        raise ImageInputError("Image is empty")
+    if len(image_data) > MAX_IMAGE_DOWNLOAD_BYTES:
+        raise ImageTooLargeError("Image source exceeds the size limit")
+
+    detected_format: str | None = None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(image_data)) as image:
+                detected_format = image.format
+                if detected_format not in SUPPORTED_IMAGE_MIME_TYPES:
+                    raise UnsupportedImageFormatError(
+                        "Image format is not supported"
+                    )
+                frame_count = image.n_frames
+                if frame_count > MAX_IMAGE_FRAMES:
+                    raise ImageTooLargeError("Image has too many frames")
+                total_pixels = 0
+                total_decoded_bytes = 0
+                for frame_index in range(frame_count):
+                    image.seek(frame_index)
+                    width, height = image.size
+                    if (
+                        width <= 0
+                        or height <= 0
+                        or width > MAX_IMAGE_DIMENSION
+                        or height > MAX_IMAGE_DIMENSION
+                    ):
+                        raise ImageTooLargeError(
+                            "Image dimensions exceed the size limit"
+                        )
+
+                    frame_pixels = width * height
+                    total_pixels += frame_pixels
+                    bytes_per_sample = (
+                        4
+                        if image.mode in {"I", "F"}
+                        else 2
+                        if "16" in image.mode
+                        else 1
+                    )
+                    total_decoded_bytes += (
+                        frame_pixels * len(image.getbands()) * bytes_per_sample
+                    )
+                    if (
+                        total_pixels > MAX_IMAGE_PIXELS
+                        or total_decoded_bytes > MAX_IMAGE_DECODED_BYTES
+                    ):
+                        raise ImageTooLargeError(
+                            "Decoded image exceeds the size limit"
+                        )
+                image.seek(0)
+                image.verify()
+
+            with Image.open(BytesIO(image_data)) as image:
+                for frame_index in range(image.n_frames):
+                    image.seek(frame_index)
+                    image.load()
+    except ImageInputError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise ImageTooLargeError("Image dimensions exceed the size limit") from error
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+        OverflowError,
+        struct.error,
+    ) as error:
+        raise ImageInputError("Image data is invalid") from error
+
+    if detected_format is None:
+        raise ImageInputError("Image format could not be determined")
+    return image_data, SUPPORTED_IMAGE_MIME_TYPES[detected_format]
 
 
 def _parse_trusted_proxy_ips(value: str) -> list[str]:
@@ -472,21 +1084,23 @@ async def download_image_from_url(image_url: str) -> tuple[bytes, str]:
 
                 response.raise_for_status()
                 mime_type = response.content_type
-                if not mime_type.startswith("image/"):
-                    raise ValueError("Image URL response is not an image")
                 if (
                     response.content_length is not None
                     and response.content_length > MAX_IMAGE_DOWNLOAD_BYTES
                 ):
-                    raise ValueError("Image URL response exceeds the size limit")
+                    raise ImageTooLargeError(
+                        "Image URL response exceeds the size limit"
+                    )
 
                 image_data = bytearray()
                 async for chunk in response.content.iter_chunked(64 * 1024):
                     if len(image_data) + len(chunk) > MAX_IMAGE_DOWNLOAD_BYTES:
-                        raise ValueError("Image URL response exceeds the size limit")
+                        raise ImageTooLargeError(
+                            "Image URL response exceeds the size limit"
+                        )
                     image_data.extend(chunk)
                 if not image_data:
-                    raise ValueError("Image URL response is empty")
+                    raise ImageInputError("Image URL response is empty")
                 return bytes(image_data), mime_type
 
     raise ValueError("Image URL redirect limit exceeded")
@@ -501,58 +1115,17 @@ class ImageAnalysisResponse(BaseModel):
     cached: bool = False
     processing_time_ms: Optional[float] = None
 
-# =============================================================================
-# RATE LIMITING
-# =============================================================================
-
-class RateLimiter:
-    """Simple in-memory rate limiter by IP address."""
-    
-    def __init__(self, requests_per_window: int, window_seconds: int):
-        self.requests_per_window = requests_per_window
-        self.window_seconds = window_seconds
-    
-    async def is_allowed(self, ip: str) -> bool:
-        """Check if request from IP is allowed - async version with proper locking."""
-        if not RATE_LIMIT_ENABLED or not RATE_LIMIT_PER_IP:
-            return True
-        
-        # CRITICAL FIX #2: Использовать asyncio.Lock для синхронизации
-        async with _rate_limit_lock:
-            now = datetime.now()
-            cutoff_time = now - timedelta(seconds=self.window_seconds)
-            
-            # Инициализируем список для IP если его нет
-            if ip not in ip_request_history:
-                ip_request_history[ip] = []
-            
-            # Удаляем старые запросы вне окна
-            ip_request_history[ip] = [
-                timestamp for timestamp in ip_request_history[ip]
-                if timestamp > cutoff_time
-            ]
-            
-            # Проверяем лимит
-            if len(ip_request_history[ip]) >= self.requests_per_window:
-                return False
-            
-            # Добавляем текущий запрос
-            ip_request_history[ip].append(now)
-            return True
-    
-    async def get_retry_after(self, ip: str) -> int:
-        """Get seconds to retry after for rate limited IP - async version with locking."""
-        # CRITICAL FIX #2: Использовать asyncio.Lock для синхронизации
-        async with _rate_limit_lock:
-            if ip not in ip_request_history or not ip_request_history[ip]:
-                return 0
-            
-            oldest_request = min(ip_request_history[ip])
-            retry_time = oldest_request + timedelta(seconds=self.window_seconds)
-            seconds_to_wait = max(0, math.ceil((retry_time - datetime.now()).total_seconds()))
-            return seconds_to_wait
-
-rate_limiter = RateLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW)
+rate_limiter = RedisRateLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW)
+ai_usage_budget = build_ai_usage_budget()
+ai_circuit_registry = build_circuit_registry()
+ai_response_cache = RedisResponseCache(
+    enabled=AI_CACHE_ENABLED,
+    max_entry_bytes=AI_CACHE_MAX_ENTRY_BYTES,
+)
+ai_deduplicator = RedisDeduplicator(
+    wait_timeout_seconds=AI_DEDUP_WAIT_SECONDS,
+    lock_ttl_seconds=AI_DEDUP_LOCK_TTL_SECONDS,
+)
 
 # =============================================================================
 # УТИЛИТЫ
@@ -595,7 +1168,7 @@ def sanitize_input(text: str) -> str:
         - Special tokens: <|im_start|>, <|im_end|>
     """
     dangerous_patterns = [
-        r'ignore\s+(previous|all|above)\s+instructions?',
+        r'ignore\s+(previous|all|above)(?:\s+previous)?\s+instructions?',
         r'system\s*:',
         r'<\|im_start\|>',
         r'<\|im_end\|>',
@@ -834,7 +1407,7 @@ def extract_json_from_response(raw_text: str) -> Optional[dict]:
             candidates.append(("brace_matching", potential_json))
     
     if not candidates:
-        logger.warning(f"❌ JSON не найден вообще. Начало ответа: {original_text[:200]}...")
+        logger.warning("AI response did not contain parseable JSON")
         return None
     
     # Пробуем парсить каждого кандидата
@@ -883,7 +1456,7 @@ def extract_json_from_response(raw_text: str) -> Optional[dict]:
     
     logger.error("❌ Не удалось распарсить JSON ни одной стратегией")
     if candidates:
-        logger.error(f"Первый кандидат (первые 300 символов): {candidates[0][1][:300]}")
+        logger.error("AI response candidates could not be parsed")
     return None
 
 def extract_teaching_json(raw_text: str) -> Optional[dict]:
@@ -1087,7 +1660,10 @@ def build_conversation_context(user_id: int) -> str:
         return "\n".join(context_lines)
     
     except Exception as e:
-        logger.warning(f"⚠️ Не удалось получить контекст диалога для {user_id}: {e}")
+        logger.warning(
+            "Dialogue context lookup failed (%s)",
+            type(e).__name__,
+        )
         return ""
 
 # ===================================================================
@@ -1246,126 +1822,498 @@ def build_image_analysis_config(context: Optional[str] = None) -> dict:
 # РАБОТА С GEMINI API
 # =============================================================================
 
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=10),
-    reraise=True
-)
 async def call_deepseek_with_retry(
     system_prompt: str,
     user_message: str,
-    max_retries: int = 3
+    max_retries: int = 1,
+    deadline: Optional[AIRequestDeadline] = None,
 ) -> Optional[str]:
     """
-    Call DeepSeek API with automatic retry logic.
-    
-    Uses exponential backoff to handle transient failures.
-    Protected by asyncio.Lock (CRITICAL FIX #1).
+    Call DeepSeek once; generation requests are not retried automatically.
     
     Args:
         system_prompt: System-level instructions for the model
         user_message: User query/request
-        max_retries: Maximum retry attempts (default: 3)
+        max_retries: Must remain 1; retained for call-site compatibility.
         
     Returns:
         Model response text, or None if all retries exhausted
     """
     
+    if max_retries != 1:
+        raise ValueError("DeepSeek generation retries are disabled")
+
+    if deadline is None:
+        deadline = AIRequestDeadline.start(build_ai_operation_timeout())
+
     if not deepseek_client:
         logger.error("❌ DeepSeek клиент не инициализирован")
         return None
-    
-    for attempt in range(max_retries):
-        try:
-            logger.debug(f"🔄 Попытка вызова DeepSeek #{attempt + 1}/{max_retries}")
-            
-            response = deepseek_client.chat.completions.create(
+
+    deepseek_circuit = ai_circuit_registry.for_provider("deepseek")
+    old_state = deepseek_circuit.state
+    deepseek_decision = deepseek_circuit.allow_request()
+    if deepseek_decision.state != old_state:
+        record_ai_circuit_transition(
+            "deepseek",
+            old_state.value,
+            deepseek_decision.state.value,
+        )
+    if not deepseek_decision.allowed:
+        record_ai_circuit_skipped("deepseek")
+        logger.warning("DeepSeek skipped by circuit breaker")
+        return None
+
+    try:
+        deepseek_timeout = deadline.remaining_timeout(30.0)
+    except AIDeadlineExpired:
+        logger.warning("AI operation deadline expired before DeepSeek call")
+        return None
+
+    reservation = None
+    reserved_output_tokens = min(DEEPSEEK_MAX_TOKENS, 4096)
+    try:
+        reservation = ai_usage_budget.reserve(
+            provider="deepseek",
+            operation="generation",
+            model=DEEPSEEK_MODEL,
+            reserved_output_tokens=reserved_output_tokens,
+        )
+    except AIUsageBudgetRejected as error:
+        record_ai_budget_rejected("deepseek", str(error))
+        logger.warning("AI budget rejected DeepSeek generation")
+        return None
+    except AIUsageBudgetUnavailable as error:
+        logger.warning("AI usage budget unavailable (%s)", type(error.__cause__ or error).__name__)
+        return None
+    if not reservation.active:
+        logger.info("DeepSeek reservation already finished (%s); skipping retry", reservation.state)
+        return None
+
+    def deepseek_circuit_success() -> None:
+        previous = deepseek_circuit.state
+        deepseek_circuit.record_success(probe=deepseek_decision.probe)
+        if deepseek_decision.probe:
+            record_ai_circuit_probe("deepseek", "success")
+        if previous != deepseek_circuit.state:
+            record_ai_circuit_transition(
+                "deepseek",
+                previous.value,
+                deepseek_circuit.state.value,
+            )
+
+    def deepseek_circuit_failure(category: str) -> None:
+        previous = deepseek_circuit.state
+        opened = deepseek_circuit.record_failure(
+            category=category,
+            probe=deepseek_decision.probe,
+        )
+        if deepseek_decision.probe:
+            record_ai_circuit_probe("deepseek", "failure")
+        if opened and previous != deepseek_circuit.state:
+            record_ai_circuit_transition(
+                "deepseek",
+                previous.value,
+                deepseek_circuit.state.value,
+            )
+
+    provider_start = time.monotonic()
+    try:
+        response = await asyncio.wait_for(
+            deepseek_client.chat.completions.create(
                 model=DEEPSEEK_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message}
+                    {"role": "user", "content": user_message},
                 ],
                 temperature=DEEPSEEK_TEMPERATURE,
-                max_tokens=DEEPSEEK_MAX_TOKENS
+                max_tokens=DEEPSEEK_MAX_TOKENS,
+            ),
+            timeout=deepseek_timeout,
+        )
+    except asyncio.CancelledError:
+        deepseek_circuit.record_cancelled(probe=deepseek_decision.probe)
+        if reservation is not None:
+            accounting_outcome = "timeout"
+            try:
+                ai_usage_budget.release(
+                    reservation,
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                pass
+        raise
+    except asyncio.TimeoutError:
+        logger.warning("DeepSeek request timed out")
+        record_ai_provider_outcome(
+            "deepseek",
+            "timeout",
+            time.monotonic() - provider_start,
+        )
+        if not deadline.expired():
+            deepseek_circuit_failure("timeout")
+        accounting_outcome = "timeout"
+        if reservation is not None:
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "timeout",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        else:
+            accounting_outcome = "timeout"
+        record_ai_usage("deepseek", "generation", accounting_outcome)
+        return None
+    except (OpenAIAPIError, httpx.HTTPError) as error:
+        status_code = getattr(error, "status_code", None)
+        deepseek_circuit_failure(
+            classify_provider_error(error=error, status_code=status_code)
+        )
+        record_ai_provider_outcome(
+            "deepseek",
+            "error",
+            time.monotonic() - provider_start,
+        )
+        logger.warning(
+            "DeepSeek request failed (type=%s, status=%s)",
+            type(error).__name__,
+            status_code if isinstance(status_code, int) else "n/a",
+        )
+        accounting_outcome = "provider_error"
+        if reservation is not None:
+            accounting_outcome = "provider_error"
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "provider_error",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        else:
+            accounting_outcome = "provider_error"
+        record_ai_usage("deepseek", "generation", accounting_outcome)
+        return None
+
+    if not response.choices:
+        logger.warning("DeepSeek returned an empty response")
+        accounting_outcome = "provider_error"
+        if reservation is not None:
+            accounting_outcome = "provider_error"
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "provider_error",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        else:
+            accounting_outcome = "provider_error"
+        record_ai_usage("deepseek", "generation", accounting_outcome)
+        return None
+
+    text = response.choices[0].message.content
+    if not isinstance(text, str) or not text.strip():
+        logger.warning("DeepSeek returned an empty response")
+        accounting_outcome = "provider_error"
+        if reservation is not None:
+            accounting_outcome = "provider_error"
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "provider_error",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        record_ai_usage("deepseek", "generation", accounting_outcome)
+        return None
+    usage = extract_usage_metadata("deepseek", response)
+    accounting_outcome = "success"
+    if reservation is not None:
+        try:
+            ai_usage_budget.confirm(
+                reservation,
+                "success",
+                usage,
+                reserved_output_tokens,
             )
-            
-            if response and response.choices and len(response.choices) > 0:
-                text = response.choices[0].message.content
-                logger.info(f"✅ DeepSeek ответил успешно (попытка {attempt + 1})")
-                logger.debug(f"📝 Ответ (первые 200 символов): {text[:200]}")
-                return text
-            else:
-                logger.warning(f"⚠️ DeepSeek вернул пустой ответ (попытка {attempt + 1})")
-                
-        except Exception as e:
-            logger.error(f"❌ Ошибка DeepSeek (попытка {attempt + 1}/{max_retries}): {type(e).__name__}: {str(e)[:200]}")
-            if attempt < max_retries - 1:
-                await asyncio.sleep(2 ** attempt)  # Экспоненциальная задержка
-            continue
-    
-    logger.error(f"❌ Все {max_retries} попытки вызова DeepSeek исчерпаны")
-    return None
+        except AIUsageBudgetUnavailable:
+            accounting_outcome = "unknown"
+    record_ai_usage(
+        "deepseek",
+        "generation",
+        accounting_outcome,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.total_tokens,
+        usage.available,
+    )
+    deepseek_circuit_success()
+    record_ai_provider_outcome(
+        "deepseek",
+        "success",
+        time.monotonic() - provider_start,
+    )
+    logger.info("DeepSeek request completed")
+    logger.debug("DeepSeek response received (characters=%s)", len(text))
+    return text
 
 async def call_gemini_with_retry(
     client: genai.Client,
     model: str,
     contents: list,
     config: dict,
-    max_retries: int = 3
+    max_retries: int = 1,
+    deadline: Optional[AIRequestDeadline] = None,
 ) -> Any:
     """
-    Call Gemini API with retry, timeout, and fallback logic.
-    
-    Protected by asyncio.Lock (CRITICAL FIX #1) for thread-safe initialization.
-    Runs blocking call in thread pool to avoid blocking event loop.
+    Call Gemini once with a finite timeout; generation is not retried.
     
     Args:
         client: Initialized Gemini client
         model: Model ID (e.g., 'gemini-2.0-flash')
         contents: Message contents to send
         config: Generation config (temperature, max_tokens, etc.)
-        max_retries: Retry attempts (default: 3)
+        max_retries: Must remain 1; retained for call-site compatibility.
         
     Returns:
         Model response object, or None on all failures
     """
     
-    for attempt in range(max_retries):
-        try:
-            def sync_call():
-                logger.debug(f"🔄 Попытка вызова Gemini #{attempt + 1}/{max_retries}")
-                return client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config
-                )
-            
-            response = await asyncio.wait_for(
-                run_in_threadpool(sync_call),
-                timeout=GEMINI_TIMEOUT
+    if max_retries != 1:
+        raise ValueError("Gemini generation retries are disabled")
+
+    if deadline is None:
+        deadline = AIRequestDeadline.start(build_ai_operation_timeout())
+
+    gemini_circuit = ai_circuit_registry.for_provider("gemini")
+    old_state = gemini_circuit.state
+    gemini_decision = gemini_circuit.allow_request()
+    if gemini_decision.state != old_state:
+        record_ai_circuit_transition(
+            "gemini",
+            old_state.value,
+            gemini_decision.state.value,
+        )
+    if not gemini_decision.allowed:
+        record_ai_circuit_skipped("gemini")
+        logger.warning("Gemini skipped by circuit breaker")
+        raise RuntimeError("Gemini circuit is open")
+
+    try:
+        gemini_timeout = deadline.remaining_timeout(GEMINI_TIMEOUT)
+    except AIDeadlineExpired:
+        logger.warning("AI operation deadline expired before Gemini call")
+        raise AIDeadlineExpired("AI operation deadline expired") from None
+
+    reservation = None
+    reserved_output_tokens = GEMINI_MAX_TOKENS
+    try:
+        reservation = ai_usage_budget.reserve(
+            provider="gemini",
+            operation="image_generation",
+            model=model,
+            reserved_output_tokens=reserved_output_tokens,
+        )
+    except AIUsageBudgetRejected as error:
+        record_ai_budget_rejected("gemini", str(error))
+        logger.warning("AI budget rejected Gemini generation")
+        raise
+    except AIUsageBudgetUnavailable as error:
+        logger.warning("AI usage budget unavailable (%s)", type(error.__cause__ or error).__name__)
+        raise
+    if not reservation.active:
+        logger.info("Gemini reservation already finished (%s); skipping retry", reservation.state)
+        return None
+
+    def gemini_circuit_success() -> None:
+        previous = gemini_circuit.state
+        gemini_circuit.record_success(probe=gemini_decision.probe)
+        if gemini_decision.probe:
+            record_ai_circuit_probe("gemini", "success")
+        if previous != gemini_circuit.state:
+            record_ai_circuit_transition(
+                "gemini",
+                previous.value,
+                gemini_circuit.state.value,
             )
-            
-            if response:
-                logger.info(f"✅ Gemini ответил успешно (попытка {attempt + 1})")
-                logger.debug(f"📝 Ответ (первые 200 символов): {str(response.text)[:200]}")
-                return response
-            else:
-                logger.warning(f"⚠️ Gemini вернул None (попытка {attempt + 1})")
-                
-        except asyncio.TimeoutError:
-            logger.error(f"⏱️ Timeout {GEMINI_TIMEOUT}s на попытке {attempt + 1}/{max_retries}")
-            if attempt < max_retries - 1:
-                await asyncio.sleep(2 ** attempt)  # Экспоненциальная задержка
-            continue
-            
-        except Exception as e:
-            logger.error(f"❌ Ошибка Gemini (попытка {attempt + 1}/{max_retries}): {type(e).__name__}: {str(e)[:200]}")
-            if attempt < max_retries - 1:
-                await asyncio.sleep(2 ** attempt)  # Экспоненциальная задержка
-            continue
-    
-    logger.error(f"❌ Все {max_retries} попытки вызова Gemini исчерпаны")
-    return None
+
+    def gemini_circuit_failure(category: str) -> None:
+        previous = gemini_circuit.state
+        opened = gemini_circuit.record_failure(
+            category=category,
+            probe=gemini_decision.probe,
+        )
+        if gemini_decision.probe:
+            record_ai_circuit_probe("gemini", "failure")
+        if opened and previous != gemini_circuit.state:
+            record_ai_circuit_transition(
+                "gemini",
+                previous.value,
+                gemini_circuit.state.value,
+            )
+
+    provider_start = time.monotonic()
+    try:
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            ),
+            timeout=gemini_timeout,
+        )
+    except asyncio.CancelledError:
+        gemini_circuit.record_cancelled(probe=gemini_decision.probe)
+        if reservation is not None:
+            try:
+                ai_usage_budget.release(
+                    reservation,
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                pass
+        raise
+    except asyncio.TimeoutError:
+        logger.warning("Gemini request timed out (timeout=%ss)", GEMINI_TIMEOUT)
+        record_ai_provider_outcome(
+            "gemini",
+            "timeout",
+            time.monotonic() - provider_start,
+        )
+        if not deadline.expired():
+            gemini_circuit_failure("timeout")
+        accounting_outcome = "timeout"
+        if reservation is not None:
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "timeout",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        record_ai_usage("gemini", "image_generation", accounting_outcome)
+        return None
+    except (GeminiAPIError, httpx.HTTPError) as error:
+        status_code = getattr(error, "code", None)
+        gemini_circuit_failure(
+            classify_provider_error(error=error, status_code=status_code)
+        )
+        record_ai_provider_outcome(
+            "gemini",
+            "error",
+            time.monotonic() - provider_start,
+        )
+        logger.warning(
+            "Gemini request failed (type=%s, status=%s)",
+            type(error).__name__,
+            status_code if isinstance(status_code, int) else "n/a",
+        )
+        accounting_outcome = "provider_error"
+        if reservation is not None:
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "provider_error",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        record_ai_usage("gemini", "image_generation", accounting_outcome)
+        return None
+
+    response_text = getattr(response, "text", None)
+    if not isinstance(response_text, str) or not response_text.strip():
+        logger.warning("Gemini returned an empty response")
+        accounting_outcome = "provider_error"
+        if reservation is not None:
+            try:
+                ai_usage_budget.confirm(
+                    reservation,
+                    "provider_error",
+                    UsageMetadata(),
+                    reserved_output_tokens,
+                )
+            except AIUsageBudgetUnavailable:
+                accounting_outcome = "unknown"
+        record_ai_usage("gemini", "image_generation", accounting_outcome)
+        return None
+
+    gemini_circuit_success()
+    record_ai_provider_outcome(
+        "gemini",
+        "success",
+        time.monotonic() - provider_start,
+    )
+    logger.info("Gemini request completed")
+    logger.debug("Gemini response received (characters=%s)", len(response_text))
+    usage = extract_usage_metadata("gemini", response)
+    accounting_outcome = "success"
+    if reservation is not None:
+        try:
+            ai_usage_budget.confirm(
+                reservation,
+                "success",
+                usage,
+                reserved_output_tokens,
+            )
+        except AIUsageBudgetUnavailable:
+            accounting_outcome = "unknown"
+    record_ai_usage(
+        "gemini",
+        "image_generation",
+        accounting_outcome,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.total_tokens,
+        usage.available,
+    )
+    return response
+
+
+async def _close_provider_clients() -> None:
+    global client, deepseek_client
+
+    gemini_client = client
+    deepseek = deepseek_client
+    client = None
+    deepseek_client = None
+
+    if gemini_client is not None:
+        try:
+            await gemini_client.aio.aclose()
+        except Exception as error:
+            logger.warning(
+                "Gemini async client close failed (%s)",
+                type(error).__name__,
+            )
+        try:
+            gemini_client.close()
+        except Exception as error:
+            logger.warning(
+                "Gemini client close failed (%s)",
+                type(error).__name__,
+            )
+
+    if deepseek is not None:
+        try:
+            await deepseek.close()
+        except Exception as error:
+            logger.warning(
+                "DeepSeek client close failed (%s)",
+                type(error).__name__,
+            )
 
 # =============================================================================
 # LIFECYCLE MANAGEMENT
@@ -1394,12 +2342,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Raises:
         ValueError: If critical configuration is missing
     """
-    global client, deepseek_client, _client_lock, _deepseek_client_lock, _rate_limit_lock
+    global client, deepseek_client, _client_lock, _deepseek_client_lock
+
+    existing_cleanup_task = getattr(app.state, "cache_cleanup_task", None)
+    if existing_cleanup_task is not None and not existing_cleanup_task.done():
+        raise RuntimeError("API lifespan is already managing a cache monitor task")
     
     # CRITICAL FIX #1 & #2: Инициализировать asyncio.Lock для потокобезопасности
     _client_lock = asyncio.Lock()
     _deepseek_client_lock = asyncio.Lock()
-    _rate_limit_lock = asyncio.Lock()
     logger.debug("🔒 Asyncio locks инициализированы для синхронизации глобального состояния")
     
     # CRITICAL FIX #5: Вызвать валидацию конфигурации при запуске
@@ -1408,7 +2359,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         validate_config(require_bot=False)
         logger.info("✅ Конфигурация валидна")
     except Exception as e:
-        logger.warning(f"⚠️ Предупреждение валидации конфигурации: {e}")
+        logger.warning("Configuration validation warning (%s)", type(e).__name__)
     
     # Startup
     logger.info("=" * 70)
@@ -1426,10 +2377,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 timeout=OLLAMA_TIMEOUT
             )
             logger.info(f"✅ Ollama клиент инициализирован (модель: {OLLAMA_MODEL})")
-            logger.info(f"   URL: {OLLAMA_BASE_URL}")
             logger.info(f"   ⚡ Ollama будет использоваться в ПРИОРИТЕТЕ перед облачными сервисами!")
         except Exception as e:
-            logger.warning(f"⚠️ Ошибка инициализации Ollama: {e}")
+            logger.warning("Ollama initialization failed (%s)", type(e).__name__)
             logger.warning(f"   Система переключится на облачные провайдеры (Groq/Mistral/Gemini)")
     else:
         logger.warning("⚠️ OLLAMA_ENABLED=false, используем только облачные провайдеры")
@@ -1438,14 +2388,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if DEEPSEEK_API_KEY:
         try:
             async with _deepseek_client_lock:
-                deepseek_client = OpenAI(
+                deepseek_client = AsyncOpenAI(
                     api_key=DEEPSEEK_API_KEY,
                     base_url="https://api.deepseek.com",
-                    timeout=30.0
+                    timeout=30.0,
+                    max_retries=0,
                 )
-            logger.info(f"✅ Клиент DeepSeek успешно инициализирован (key: {mask_secret(DEEPSEEK_API_KEY)})")
+            logger.info("DeepSeek client initialized")
         except Exception as e:
-            logger.error(f"❌ Ошибка инициализации DeepSeek: {e}")
+            logger.error("DeepSeek initialization failed (%s)", type(e).__name__)
             deepseek_client = None
     else:
         logger.warning("⚠️ DEEPSEEK_API_KEY не найден, используем Gemini")
@@ -1454,16 +2405,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if GEMINI_API_KEY:
         try:
             async with _client_lock:
-                client = genai.Client(api_key=GEMINI_API_KEY)
-            logger.info(f"✅ Клиент Gemini успешно инициализирован (key: {mask_secret(GEMINI_API_KEY)})")
+                client = genai.Client(
+                    api_key=GEMINI_API_KEY,
+                    http_options=types.HttpOptions(
+                        timeout=GEMINI_TIMEOUT * 1000,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
+            logger.info("Gemini client initialized")
         except Exception as e:
-            logger.error(f"❌ Ошибка инициализации Gemini: {e}")
+            logger.error("Gemini initialization failed (%s)", type(e).__name__)
             client = None
     else:
         logger.warning("⚠️ GEMINI_API_KEY не найден")
     
     logger.info("📋 Конфигурация AI Providers:")
-    logger.info(f"  1️⃣  OLLAMA (локальная): {OLLAMA_MODEL} @ {OLLAMA_BASE_URL}")
+    logger.info(f"  1️⃣  OLLAMA (локальная): {OLLAMA_MODEL}")
     logger.info(f"  2️⃣  DEEPSEEK_MODEL: {DEEPSEEK_MODEL}")
     logger.info(f"  3️⃣  GEMINI_MODEL: {GEMINI_MODEL}")
     logger.info(f"  • TEMPERATURE: {OLLAMA_TEMPERATURE}")
@@ -1477,79 +2434,38 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     
     logger.info("=" * 70)
     
-    # CRITICAL FIX #6: Background cache and rate limiter cleanup (prevent memory leak)
-    async def cleanup_cache_and_rate_limiter():
-        """
-        Periodically clean up old cache entries and stale IP rate limit tracking.
-        
-        Issues fixed:
-        - Cache entries with expired TTL
-        - IP addresses with no recent requests (stale entries)
-        - Memory leaks from unbounded dictionaries
-        """
-        cleanup_interval = CACHE_CLEANUP_INTERVAL
-        last_rate_limit_cleanup = 0
-        
+    async def cleanup_cache() -> None:
+        """Periodically report cache utilization and retry transient failures."""
+        cleanup_interval = max(1, CACHE_CLEANUP_INTERVAL)
+        failure_count = 0
+
         while True:
             try:
-                await asyncio.sleep(cleanup_interval)
+                retry_delay = (
+                    cleanup_interval
+                    if failure_count == 0
+                    else min(cleanup_interval, 30, 2 ** failure_count)
+                )
+                await asyncio.sleep(retry_delay)
                 
-                # 1. Cache cleanup
                 if CACHE_ENABLED:
-                    try:
-                        cache_stats = response_cache.get_stats()
-                        if cache_stats['size'] > cache_stats['max_size'] * 0.8:
-                            logger.warning(
-                                f"⚠️ Cache utilization high: {cache_stats['utilization_percent']:.1f}% "
-                                f"({cache_stats['size']}/{cache_stats['max_size']})"
-                            )
-                    except Exception as e:
-                        logger.debug(f"Cache stats retrieval error: {e}")
-                
-                # 2. CRITICAL FIX #6: Rate limiter cleanup (unbounded memory fix)
-                current_time = datetime.now()
-                if RATE_LIMIT_ENABLED and RATE_LIMIT_PER_IP:
-                    try:
-                        async with _rate_limit_lock:
-                            # Remove IPs with no recent activity
-                            cutoff_time = current_time - timedelta(seconds=RATE_LIMIT_WINDOW * 10)
-                            ips_to_remove = []
-                            
-                            for ip, timestamps in ip_request_history.items():
-                                # Check if any requests are recent
-                                recent = any(ts > cutoff_time for ts in timestamps)
-                                if not recent:
-                                    ips_to_remove.append(ip)
-                            
-                            # Remove stale entries
-                            for ip in ips_to_remove:
-                                del ip_request_history[ip]
-                            
-                            if ips_to_remove:
-                                logger.debug(
-                                    f"🧹 Rate limiter cleanup: removed {len(ips_to_remove)} stale IPs, "
-                                    f"total tracked: {len(ip_request_history)}"
-                                )
-                    except Exception as e:
-                        logger.error(f"❌ Rate limiter cleanup error: {type(e).__name__}: {e}")
-                
-                last_rate_limit_cleanup = time.time()
-                
+                    cache_stats = response_cache.get_stats()
+                    if cache_stats['size'] > cache_stats['max_size'] * 0.8:
+                        logger.warning(
+                            f"⚠️ Cache utilization high: {cache_stats['utilization_percent']:.1f}% "
+                            f"({cache_stats['size']}/{cache_stats['max_size']})"
+                        )
+                failure_count = 0
             except asyncio.CancelledError:
-                logger.debug("Cleanup task cancelled")
-                break
-            except Exception as e:
-                logger.error(f"❌ Unexpected cleanup error: {type(e).__name__}: {e}", exc_info=False)
-                # Continue despite errors
-                await asyncio.sleep(1)
-    
-    # Start background cleanup task with proper error handling
-    try:
-        cleanup_task = asyncio.create_task(cleanup_cache_and_rate_limiter())
-        logger.info("✅ Background cleanup task started")
-    except Exception as e:
-        logger.error(f"❌ Failed to start cleanup task: {e}")
-        cleanup_task = None
+                raise
+            except Exception as error:
+                failure_count = min(failure_count + 1, 5)
+                retry_delay = min(cleanup_interval, 30, 2 ** failure_count)
+                logger.warning(
+                    "Cache monitor iteration failed (%s); retrying in %ss",
+                    type(error).__name__,
+                    retry_delay,
+                )
     
     # ========================================================================
     # 🔐 SECURITY INITIALIZATION (v1.0)
@@ -1560,7 +2476,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         init_auth_database()
         logger.info("✅ Auth database initialized for API key management")
     except Exception as e:
-        logger.warning(f"⚠️ Auth database initialization warning: {e}")
+        logger.warning("Auth database initialization warning (%s)", type(e).__name__)
     
     # Register environment secrets for protection
     logger.info("🔐 Secrets manager initialized - masking sensitive data in logs")
@@ -1569,17 +2485,110 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     safe_logger = get_safe_logger(logger)
     safe_logger.info("✅ Safe logging activated - secrets will be masked")
     
-    yield
-    
-    # Shutdown - CRITICAL FIX #9: Proper error handling for cleanup task
-    if cleanup_task and not cleanup_task.done():
-        cleanup_task.cancel()
+    existing_cleanup_task = getattr(app.state, "cache_cleanup_task", None)
+    if existing_cleanup_task is not None and not existing_cleanup_task.done():
+        raise RuntimeError("API lifespan is already managing a cache monitor task")
+
+    redis_client = None
+    ai_budget_redis_client = None
+    ai_cache_redis_client = None
+    try:
+        redis_client = create_redis_client()
+        rate_limiter.set_client(redis_client)
+        if AI_CACHE_ENABLED:
+            ai_cache_redis_client = create_async_redis_client()
+            ai_response_cache.set_client(ai_cache_redis_client)
+            ai_deduplicator.set_client(ai_cache_redis_client)
+        if ai_usage_budget.enabled:
+            ai_budget_redis_client = create_sync_redis_client()
+            ai_usage_budget.set_client(ai_budget_redis_client)
+    except Exception:
+        if ai_cache_redis_client is not None:
+            try:
+                await ai_cache_redis_client.aclose()
+            except Exception:
+                pass
+        ai_response_cache.set_client(None)
+        ai_deduplicator.set_client(None)
+        if ai_budget_redis_client is not None:
+            try:
+                ai_budget_redis_client.close()
+            except Exception:
+                pass
+        ai_usage_budget.set_client(None)
+        if redis_client is not None:
+            try:
+                await redis_client.aclose()
+            except Exception as error:
+                logger.warning(
+                    "Redis client close after startup failure failed (%s)",
+                    type(error).__name__,
+                )
+        rate_limiter.set_client(None)
+        await _close_provider_clients()
+        raise
+
+    _IMAGE_OPERATION_LIMITER.open()
+    _AI_OPERATION_LIMITER.open()
+
+    cleanup_task: Optional[asyncio.Task[None]] = None
+    try:
+        cleanup_coroutine = cleanup_cache()
         try:
-            await asyncio.wait_for(asyncio.shield(cleanup_task), timeout=2.0)
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            logger.debug("Cleanup task cancelled during shutdown")
-        except Exception as e:
-            logger.warning(f"⚠️ Error cancelling cleanup task: {e}")
+            cleanup_task = asyncio.create_task(
+                cleanup_coroutine,
+                name="rvx-api-cache-monitor",
+            )
+        except Exception:
+            cleanup_coroutine.close()
+            raise
+        app.state.cache_cleanup_task = cleanup_task
+        logger.info("✅ Background cache monitor started")
+        yield
+    finally:
+        try:
+            if cleanup_task is not None:
+                if not cleanup_task.done():
+                    cleanup_task.cancel()
+                done, _ = await asyncio.wait({cleanup_task}, timeout=2.0)
+                if done:
+                    try:
+                        cleanup_task.result()
+                    except asyncio.CancelledError:
+                        logger.info("Background cache monitor stopped")
+                    except Exception as error:
+                        logger.error(
+                            "Background cache monitor failed (%s)",
+                            type(error).__name__,
+                        )
+                    if app.state.cache_cleanup_task is cleanup_task:
+                        app.state.cache_cleanup_task = None
+                else:
+                    logger.error("Background cache monitor did not stop before timeout")
+        finally:
+            try:
+                if redis_client is not None:
+                    await redis_client.aclose()
+            finally:
+                try:
+                    rate_limiter.set_client(None)
+                finally:
+                    try:
+                        _IMAGE_OPERATION_LIMITER.close()
+                        _AI_OPERATION_LIMITER.close()
+                    finally:
+                        try:
+                            ai_usage_budget.set_client(None)
+                            if ai_budget_redis_client is not None:
+                                ai_budget_redis_client.close()
+                        finally:
+                            try:
+                                ai_response_cache.set_client(None)
+                                ai_deduplicator.set_client(None)
+                                if ai_cache_redis_client is not None:
+                                    await ai_cache_redis_client.aclose()
+                            finally:
+                                await _close_provider_clients()
     
     logger.info("🛑 Остановка API")
     logger.info(f"📊 Финальная статистика:")
@@ -1594,7 +2603,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         cache_stats = response_cache.get_stats()
         logger.info(f"  • Размер кэша: {cache_stats['size']}/{cache_stats['max_size']}")
     except Exception as e:
-        logger.warning(f"⚠️ Не удалось получить размер кэша: {e}")
+        logger.warning("Cache size lookup failed (%s)", type(e).__name__)
     
     # Security stats at shutdown
     security_stats = security_manager.get_security_stats()
@@ -1635,6 +2644,11 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+app.add_middleware(
+    RequestBodyGuardMiddleware,
+    max_body_bytes=MAX_REQUEST_BODY_BYTES,
+    body_timeout_seconds=REQUEST_BODY_TIMEOUT_SECONDS,
+)
 
 # =============================================================================
 # MIDDLEWARE
@@ -1656,29 +2670,6 @@ async def security_headers_middleware(request: Request, call_next) -> Response:
     return response
 
 @app.middleware("http")
-async def request_validation_middleware(request: Request, call_next) -> Response:
-    """✅ Validate requests before processing."""
-    # Skip validation for health checks and docs
-    if request.url.path in ["/health", "/docs", "/redoc", "/openapi.json"]:
-        return await call_next(request)
-    
-    # Validate content length
-    content_length = request.headers.get("content-length")
-    if content_length:
-        try:
-            size = int(content_length)
-            if size > (1024 * 100):  # 100KB max
-                logger.warning(f"⚠️ Request too large: {size} bytes")
-                return JSONResponse(
-                    status_code=413,
-                    content={"simplified_text": "Request too large"}
-                )
-        except ValueError:
-            pass
-    
-    return await call_next(request)
-
-@app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next) -> Response:
     """✅ Rate limiting middleware with per-IP support."""
     if request.url.path in [
@@ -1689,18 +2680,33 @@ async def rate_limit_middleware(request: Request, call_next) -> Response:
         "/analyze_image",
     ]:
         return await call_next(request)
-    
+
+    if not RATE_LIMIT_ENABLED or not RATE_LIMIT_PER_IP:
+        return await call_next(request)
+
     client_ip = get_client_ip(request)
-    
-    # IP-based rate limiting
-    allowed = await rate_limiter.is_allowed(client_ip)
-    retry_after = (
-        await rate_limiter.get_retry_after(client_ip) if not allowed else None
-    )
-    
+
+    try:
+        allowed, retry_after = await rate_limiter.check(client_ip)
+    except RedisRateLimiterUnavailable as error:
+        failure_type = type(error.__cause__ or error).__name__
+        set_observability_error(request, "redis_outage", error.__cause__ or error)
+        logger.error(
+            "Redis-backed API rate limiter unavailable (%s); rejecting request",
+            failure_type,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "simplified_text": "Rate limiting service is temporarily unavailable",
+                "cached": False,
+            },
+        )
+
     if not allowed:
         request_counter["rate_limited"] += 1
-        logger.warning(f"⛔ Rate limit exceeded for IP: {client_ip}")
+        set_observability_error(request, "rate_limited")
+        logger.warning("⛔ API rate limit exceeded")
         
         return JSONResponse(
             status_code=429,
@@ -1708,51 +2714,72 @@ async def rate_limit_middleware(request: Request, call_next) -> Response:
                 "simplified_text": f"Too many requests. Retry after {retry_after} seconds.",
                 "cached": False
             },
-            headers={"Retry-After": str(retry_after)}
+            headers={"Retry-After": str(max(1, retry_after))}
         )
     
     return await call_next(request)
 
 @app.middleware("http")
 async def log_and_monitor_requests(request: Request, call_next) -> Response:
-    """✅ Logging and monitoring with security events."""
-    start = datetime.now(timezone.utc)
+    """Log one safe completion event and record HTTP-level metrics."""
+    request_id = resolve_request_id()
+    request.state.request_id = request_id
+    start = perf_counter()
     request_counter["total"] += 1
-    
-    # Extract API key if present
-    api_key = request.headers.get("Authorization", "").replace("Bearer ", "")
-    ip_addr = request.client.host if request.client else "unknown"
-    
-    logger.info(f"📨 {request.method} {request.url.path} | IP: {ip_addr}")
-    
+
     try:
         response = await call_next(request)
-        duration = (datetime.now(timezone.utc) - start).total_seconds()
-        
-        # Log successful requests
-        if response.status_code < 400:
-            logger.info(f"✅ {request.url.path} завершен за {duration:.2f}s | Статус: {response.status_code}")
-            
-            # Track API key usage (optional - for future analytics)
-            if api_key:
-                try:
-                    api_key_manager.record_usage(api_key)
-                except Exception:
-                    pass  # Not critical if usage tracking fails
-        else:
-            logger.warning(f"⚠️ {request.url.path} завершен за {duration:.2f}s | Статус: {response.status_code}")
-        
-        return response
-        
+    except asyncio.CancelledError:
+        raise
+    except ClientDisconnect:
+        raise
     except Exception as e:
-        duration = (datetime.now(timezone.utc) - start).total_seconds()
-        logger.error(f"❌ Критическая ошибка в middleware: {e} | Длительность: {duration:.2f}s")
+        set_observability_error(request, "application_error", e)
         request_counter["errors"] += 1
-        
-        return JSONResponse(
+        response = JSONResponse(
             status_code=500,
             content={"simplified_text": "❌ Внутренняя ошибка сервера"}
         )
+
+    duration = max(0.0, perf_counter() - start)
+    category = getattr(request.state, "observability_error_category", None)
+    error_type = getattr(request.state, "observability_error_type", None)
+    if category is None:
+        if response.status_code == 422:
+            category = "validation_error"
+        elif 400 <= response.status_code < 500:
+            category = "client_error"
+        elif response.status_code >= 500:
+            category = "application_error"
+
+    route = get_observability_route(request)
+    method = request.method if request.method in {
+        "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"
+    } else "OTHER"
+    event = {
+        "event": "http_request",
+        "request_id": request_id,
+        "method": method,
+        "path": route,
+        "status_code": response.status_code,
+        "duration_ms": round(duration * 1000, 3),
+        "error_category": category,
+        "error_type": error_type,
+    }
+    logger.info("http_request %s", json.dumps(event, separators=(",", ":")))
+    try:
+        record_http_request(
+            method=method,
+            route=route,
+            status_code=response.status_code,
+            duration_seconds=duration,
+            error_category=category,
+        )
+    except Exception as error:
+        logger.error("HTTP metric recording failed (%s)", type(error).__name__)
+
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -1770,14 +2797,14 @@ def verify_api_key(request: Request) -> str:
     auth_header = request.headers.get("Authorization", "")
     
     if not auth_header.startswith("Bearer "):
-        logger.warning(f"⚠️ API key missing from {request.client.host if request.client else 'unknown'}")
+        logger.warning("API key missing")
         raise HTTPException(status_code=401, detail="Missing API key")
     
     api_key = auth_header.replace("Bearer ", "")
     
     is_valid, error_msg = api_key_manager.verify_api_key(api_key)
     if not is_valid:
-        logger.warning(f"⚠️ Invalid API key from {request.client.host if request.client else 'unknown'}")
+        logger.warning("Invalid API key")
         raise HTTPException(status_code=401, detail="Invalid API key")
     
     return api_key
@@ -1825,8 +2852,7 @@ def verify_admin_token(request: Request) -> None:
             expected_token.encode("utf-8"),
         )
     ):
-        client_ip = get_client_ip(request)
-        logger.warning(f"⚠️ Invalid admin token from {client_ip}")
+        logger.warning("Invalid admin token")
         raise HTTPException(status_code=403, detail="Invalid admin token")
 
 
@@ -1902,7 +2928,7 @@ async def health_check() -> HealthResponse:
     try:
         cache_stats = response_cache.get_stats()
     except (AttributeError, Exception) as e:
-        logger.debug(f"Could not retrieve cache stats: {e}")
+        logger.debug("Could not retrieve cache stats (%s)", type(e).__name__)
         cache_stats = {}
     
     health_response = HealthResponse(
@@ -1957,7 +2983,7 @@ async def metrics() -> Response:
         metrics_output = generate_latest()
         return Response(content=metrics_output, media_type=CONTENT_TYPE_LATEST)
     except Exception as e:
-        logger.error(f"❌ Error generating Prometheus metrics: {e}")
+        logger.error("Prometheus metrics generation failed (%s)", type(e).__name__)
         return Response(content=b"Error generating metrics", status_code=500)
 
 # =============================================================================
@@ -1984,7 +3010,7 @@ async def create_api_key(request: Request) -> Dict[str, Any]:
     
     api_key = api_key_manager.generate_api_key(key_name, owner_name)
     
-    logger.info(f"🔑 New API key created: {key_name}")
+    logger.info("New API key created")
     
     return {
         "success": True,
@@ -2006,8 +3032,25 @@ async def verify_api_key_endpoint(request: Request) -> Dict[str, Any]:
     """
     try:
         body = await request.json()
-        api_key = body.get("api_key", "")
-        
+    except (asyncio.CancelledError, ClientDisconnect):
+        raise
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON",
+        ) from error
+
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Request validation failed",
+        )
+
+    api_key = body.get("api_key", "")
+    if not isinstance(api_key, str) or len(api_key) > 128:
+        return {"is_valid": False, "error": "Invalid API key format"}
+
+    try:
         is_valid, error_msg = api_key_manager.verify_api_key(api_key)
         
         if is_valid:
@@ -2023,9 +3066,14 @@ async def verify_api_key_endpoint(request: Request) -> Dict[str, Any]:
                 }
         
         return {"is_valid": False, "error": error_msg}
-    except Exception as e:
-        logger.error(f"❌ Error in verify_api_key endpoint: {e}")
-        return {"is_valid": False, "error": str(e)}
+    except (asyncio.CancelledError, ClientDisconnect):
+        raise
+    except Exception as error:
+        logger.error(
+            "API key verification endpoint failed (%s)",
+            type(error).__name__,
+        )
+        return {"is_valid": False, "error": "API key verification failed"}
 
 
 @app.get("/security/status")
@@ -2105,7 +3153,7 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         ✅ Requires: Bearer token in Authorization header
         ✅ Rate limiting: 10 req/min per API key
         ✅ Input sanitization: Protects against prompt injection
-        ✅ Audit logging: All requests logged with user_id
+        ✅ Request logging: Requests receive a correlation ID
         ✅ Response validation: JSON structure verified
         
     Error Handling:
@@ -2115,6 +3163,9 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
         503 Service Unavailable: All AI providers down
     """
     start_time_request = datetime.now(timezone.utc)
+    ai_operation_deadline = AIRequestDeadline.start(
+        build_ai_operation_timeout()
+    )
     
     # ✅ Verify API key
     api_key = verify_api_key(request)
@@ -2123,41 +3174,66 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
     text_hash = hash_text(news_text)
     
     # Получаем user_id из заголовков
-    verified_user_id = get_verified_user_id(request)
-    user_id = verified_user_id if verified_user_id is not None else "anonymous"
+    get_verified_user_id(request)
     
-    logger.info(f"📰 Запрос анализа новости от {user_id}: {len(news_text)} символов | Hash: {text_hash[:8]}...")
-    
-    # Проверка кэша (Redis или in-memory fallback)
-    if CACHE_ENABLED:
-        cached = cache_manager.get(text_hash)
-        if cached:
-            duration_ms = (datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000
-            logger.info(f"💾 Кэш HIT для {text_hash[:8]} ({duration_ms:.0f}ms)")
-            # PHASE 6b: Record cache hit metric
-            record_cache_hit("response")
-            record_request(
-                endpoint="/explain_news",
-                method="POST",
-                status=200,
-                response_time_ms=duration_ms,
-                provider="cache"
+    cache_key = ai_response_cache.make_key(
+        operation="explain_news",
+        normalized_input=hash_text(news_text),
+        model=GEMINI_MODEL,
+        provider="fallback_chain",
+        language="ru",
+        context="",
+        prompt_version="news_prompt_v1",
+    )
+    if AI_CACHE_ENABLED:
+        cache_started = perf_counter()
+        try:
+            cached_entry = await ai_response_cache.get(cache_key)
+            record_cache_operation(
+                "get",
+                "hit" if cached_entry is not None else "miss",
+                perf_counter() - cache_started,
             )
-            structured_logger.log_request(
-                user_id=user_id if isinstance(user_id, int) else 0,
-                endpoint="/explain_news",
-                method="POST",
-                response_time_ms=duration_ms,
-                cache_hit=True,
-                ai_provider="cache"
+            if cached_entry is not None:
+                cached_text = cached_entry.value.get("text")
+                if isinstance(cached_text, str) and cached_text:
+                    record_cache_hit("response")
+                    record_ai_provider_calls_avoided("analyze_image", "cache")
+                    record_ai_operation(
+                        "analyze_image",
+                        "success",
+                        (datetime.now(timezone.utc) - start_time_request).total_seconds(),
+                    )
+                    record_ai_provider_calls_avoided("explain_news", "cache")
+                    record_ai_operation(
+                        "explain_news",
+                        "success",
+                        (datetime.now(timezone.utc) - start_time_request).total_seconds(),
+                    )
+                    record_request(
+                        endpoint="/explain_news",
+                        method="POST",
+                        status=200,
+                        response_time_ms=(datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000,
+                        provider="cache",
+                    )
+                    request_counter["success"] += 1
+                    return SimplifiedResponse(
+                        simplified_text=cached_text,
+                        cached=True,
+                        processing_time_ms=round(
+                            (datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000,
+                            2,
+                        ),
+                    )
+                record_cache_operation("get", "invalid", 0.0)
+        except CacheUnavailable as error:
+            record_cache_operation(
+                "get",
+                "error",
+                perf_counter() - cache_started,
             )
-            request_counter["success"] += 1
-            
-            return SimplifiedResponse(
-                simplified_text=cached["text"],
-                cached=True,
-                processing_time_ms=round(duration_ms, 2)
-            )
+            set_observability_error(request, "cache_unavailable", error)
     
     # ==================== НОВАЯ v0.24: ИСПОЛЬЗУЕМ AI_DIALOGUE ====================
     try:
@@ -2177,14 +3253,64 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
 Будь кратким и понятным, только ФАКТЫ."""
         
         logger.info(f"🔄 Вызываем ai_dialogue для анализа...")
-        
-        # Получаем ответ через Groq → Mistral → Gemini
-        ai_response = await run_in_threadpool(
-            get_ai_response_sync,
-            user_message=analysis_prompt,
-            context_history=[],  # Анализ новостей - не нужен контекст
-            timeout=15.0
-        )
+
+        try:
+            async with _AI_OPERATION_LIMITER.slot():
+                # Получаем ответ через Groq → Mistral → Gemini
+                ai_response = await ai_deduplicator.execute(
+                    cache_key,
+                    lambda: run_in_threadpool(
+                        get_ai_response_sync,
+                        user_message=analysis_prompt,
+                        context_history=[],
+                        timeout=15.0,
+                        ai_budget=ai_usage_budget,
+                        deadline=ai_operation_deadline,
+                    ),
+                )
+        except CacheUnavailable as error:
+            record_deduplication("error")
+            set_observability_error(request, "cache_unavailable", error)
+            # Cache/deduplication outage must not bypass the AI concurrency
+            # guard.  Run the uncached attempt under the same limiter.
+            async with _AI_OPERATION_LIMITER.slot():
+                ai_response = await run_in_threadpool(
+                    get_ai_response_sync,
+                    user_message=analysis_prompt,
+                    context_history=[],
+                    timeout=15.0,
+                    ai_budget=ai_usage_budget,
+                    deadline=ai_operation_deadline,
+                )
+        except OperationCapacityUnavailable as error:
+            set_observability_error(request, "capacity_unavailable", error)
+            record_ai_limiter_rejection("explain_news")
+            logger.warning("AI operation capacity is exhausted")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI processing capacity is temporarily unavailable",
+                headers={"Retry-After": "1"},
+            ) from error
+        except AIUsageBudgetRejected as error:
+            set_observability_error(request, "ai_budget_rejected", error)
+            record_ai_budget_rejected("unknown", str(error))
+            logger.warning("AI usage budget rejected news analysis")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="AI usage budget is exhausted",
+                headers={"Retry-After": "3600"},
+            ) from error
+        except AIUsageBudgetUnavailable as error:
+            set_observability_error(request, "ai_budget_unavailable", error)
+            logger.warning("AI usage budget unavailable for news analysis")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI usage budget is temporarily unavailable",
+                headers={"Retry-After": "1"},
+            ) from error
+
+        if isinstance(ai_response, dict):
+            ai_response = ai_response.get("text")
         
         if ai_response:
             logger.info(f"✅ Анализ получен: {len(ai_response)} символов ({(datetime.now(timezone.utc) - start_time_request).total_seconds():.2f}s)")
@@ -2212,6 +3338,26 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
             if CACHE_ENABLED:
                 cache_data = {"text": ai_response, "timestamp": datetime.now(timezone.utc).isoformat()}
                 cache_manager.set(text_hash, cache_data, ttl_seconds=CACHE_TTL_SECONDS)
+            if AI_CACHE_ENABLED:
+                cache_started = perf_counter()
+                try:
+                    await ai_response_cache.set(
+                        cache_key,
+                        {"text": ai_response},
+                        AI_CACHE_TTL_NEWS_SECONDS,
+                    )
+                    record_cache_operation(
+                        "set",
+                        "stored",
+                        perf_counter() - cache_started,
+                    )
+                except CacheUnavailable as error:
+                    record_cache_operation(
+                        "set",
+                        "error",
+                        perf_counter() - cache_started,
+                    )
+                    set_observability_error(request, "cache_unavailable", error)
             
             request_counter["success"] += 1
             duration_ms = (datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000
@@ -2225,16 +3371,6 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
                 provider="groq"
             )
             
-            structured_logger.log_request(
-                user_id=user_id if isinstance(user_id, int) else 0,
-                endpoint="/explain_news",
-                method="POST",
-                response_time_ms=duration_ms,
-                cache_hit=False,
-                ai_provider="groq",
-                status="success"
-            )
-            
             return SimplifiedResponse(
                 simplified_text=ai_response,
                 cached=False,
@@ -2245,8 +3381,11 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
             logger.warning(f"⚠️ ai_dialogue не вернул ответ, используем fallback...")
             raise Exception("ai_dialogue returned None")
     
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"❌ Ошибка в ai_dialogue: {type(e).__name__}: {str(e)}")
+        set_observability_error(request, "external_api_failure", e)
+        logger.error("AI dialogue failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         
         # PHASE 6b: Record error metrics
@@ -2255,13 +3394,6 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
             endpoint="/explain_news",
             error_type=error_type,
             severity="error"
-        )
-        
-        structured_logger.log_error(
-            error_type=error_type,
-            message=str(e),
-            user_id=user_id if isinstance(user_id, int) else 0,
-            endpoint="/explain_news"
         )
         
         # Финальный fallback - ВСЕГДА даём какой-то ответ
@@ -2282,23 +3414,14 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
                 provider="fallback"
             )
             
-            structured_logger.log_request(
-                user_id=user_id if isinstance(user_id, int) else 0,
-                endpoint="/explain_news",
-                method="POST",
-                response_time_ms=duration_ms,
-                cache_hit=False,
-                ai_provider="fallback",
-                status="fallback"
-            )
-            
             return SimplifiedResponse(
                 simplified_text=fallback_data["simplified_text"],
                 cached=False,
                 processing_time_ms=round(duration_ms, 2)
             )
         except Exception as fallback_err:
-            logger.error(f"❌ Даже fallback не сработал: {fallback_err}")
+            set_observability_error(request, "application_error", fallback_err)
+            logger.error("News analysis fallback failed (%s)", type(fallback_err).__name__)
             
             # ПОСЛЕДНИЙ ВАРИАНТ: Очень простой анализ или сообщение об ошибке
             request_counter["errors"] += 1
@@ -2316,13 +3439,6 @@ async def explain_news(payload: NewsPayload, request: Request) -> JSONResponse:
                 status=500,
                 response_time_ms=duration_ms,
                 provider="error"
-            )
-            
-            structured_logger.log_error(
-                error_type="fallback_failure",
-                message="All analysis methods failed",
-                user_id=user_id if isinstance(user_id, int) else 0,
-                endpoint="/explain_news"
             )
             
             # Даём минимально простой ответ
@@ -2356,59 +3472,194 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
     - context: дополнительный контекст для анализа
     """
     start_time_request = datetime.now(timezone.utc)
+    image_operation_deadline = AIRequestDeadline.start(
+        build_ai_operation_timeout()
+    )
+    get_verified_user_id(request)
     request_counter["total"] += 1
-    
-    # Получаем user_id из заголовков
-    verified_user_id = get_verified_user_id(request)
-    user_id = verified_user_id if verified_user_id is not None else 0
-    
+    image_operation_acquired = False
     try:
-        # Проверяем rate limit
-        client_ip = get_client_ip(request)
-        if not await rate_limiter.is_allowed(client_ip):
-            logger.warning(f"⚠️ Rate limit exceeded for IP: {client_ip}")
-            request_counter["rate_limited"] += 1
-            # PHASE 6b: Record rate limit metric
-            record_rate_limit("/analyze_image")
-            retry_after = await rate_limiter.get_retry_after(client_ip)
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Слишком много запросов. Попробуйте позже.",
-                headers={"Retry-After": str(retry_after)}
-            )
-        
-        # Формируем контент для Gemini Vision API
-        if payload.image_url:
-            logger.info("📸 Загружаю изображение по URL после SSRF-проверки")
+        if RATE_LIMIT_ENABLED and RATE_LIMIT_PER_IP:
+            client_ip = get_client_ip(request)
             try:
-                image_data, mime_type = await download_image_from_url(payload.image_url)
-            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
-                logger.warning(
-                    "Image URL fetch rejected or failed: %s",
-                    type(error).__name__,
+                allowed, retry_after = await rate_limiter.check(client_ip)
+            except RedisRateLimiterUnavailable as error:
+                failure_type = type(error.__cause__ or error).__name__
+                set_observability_error(
+                    request,
+                    "redis_outage",
+                    error.__cause__ or error,
+                )
+                logger.error(
+                    "Redis-backed API rate limiter unavailable (%s); rejecting image analysis",
+                    failure_type,
                 )
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Не удалось безопасно загрузить изображение по URL",
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Rate limiting service is temporarily unavailable",
                 ) from error
-        
-        elif payload.image_base64:
-            logger.info(f"📸 Анализирую изображение из base64 ({len(payload.image_base64)//1024}KB)...")
+
+            if not allowed:
+                set_observability_error(request, "rate_limited")
+                logger.warning("⚠️ API rate limit exceeded for image analysis")
+                request_counter["rate_limited"] += 1
+                record_rate_limit("/analyze_image")
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Слишком много запросов. Попробуйте позже.",
+                    headers={"Retry-After": str(max(1, retry_after))}
+                )
+
+        image_source = payload.image_url or payload.image_base64 or ""
+        normalized_image_source = hashlib.sha256(
+            image_source.encode("utf-8")
+        ).hexdigest()
+        image_cache_key = ai_response_cache.make_key(
+            operation="analyze_image",
+            normalized_input=normalized_image_source,
+            model=GEMINI_MODEL,
+            provider="gemini",
+            language="ru",
+            context=payload.context or "",
+            prompt_version="image_prompt_v1",
+        )
+        if AI_CACHE_ENABLED:
+            cache_started = perf_counter()
             try:
-                image_data = base64.b64decode(payload.image_base64)
-                mime_type = "image/jpeg"  # по умолчанию JPEG
-            except Exception as e:
-                logger.error(f"❌ Ошибка при декодировании base64: {e}")
+                cached_entry = await ai_response_cache.get(image_cache_key)
+                record_cache_operation(
+                    "get",
+                    "hit" if cached_entry is not None else "miss",
+                    perf_counter() - cache_started,
+                )
+                if cached_entry is not None:
+                    value = cached_entry.value
+                    required = {
+                        "analysis",
+                        "asset_type",
+                        "confidence",
+                        "mentioned_assets",
+                        "summary_text",
+                    }
+                    if required.issubset(value):
+                        record_cache_hit("response")
+                        record_request(
+                            endpoint="/analyze_image",
+                            method="POST",
+                            status=200,
+                            response_time_ms=(datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000,
+                            provider="cache",
+                        )
+                        return ImageAnalysisResponse(
+                            analysis=str(value["analysis"]),
+                            asset_type=str(value["asset_type"]),
+                            confidence=float(value["confidence"]),
+                            mentioned_assets=value["mentioned_assets"]
+                            if isinstance(value["mentioned_assets"], list)
+                            else [],
+                            simplified_text=str(value["summary_text"]),
+                            cached=True,
+                            processing_time_ms=(datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000,
+                        )
+                    record_cache_operation("get", "invalid", 0.0)
+            except CacheUnavailable as error:
+                record_cache_operation(
+                    "get",
+                    "error",
+                    perf_counter() - cache_started,
+                )
+                set_observability_error(request, "cache_unavailable", error)
+
+        if not _IMAGE_OPERATION_LIMITER.try_acquire():
+            set_observability_error(request, "capacity_unavailable")
+            record_ai_limiter_rejection("analyze_image")
+            logger.warning("Image operation capacity is exhausted")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Image processing capacity is temporarily unavailable",
+                headers={"Retry-After": "1"},
+            )
+        image_operation_acquired = True
+
+        if not _IMAGE_VALIDATION_SLOTS.acquire(blocking=False):
+            if image_operation_acquired:
+                _IMAGE_OPERATION_LIMITER.release()
+                image_operation_acquired = False
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Image processing capacity is temporarily unavailable",
+                headers={"Retry-After": "1"},
+            )
+        try:
+            # Формируем контент для Gemini Vision API
+            if payload.image_url:
+                logger.info("📸 Загружаю изображение по URL после SSRF-проверки")
+                try:
+                    image_data, _declared_mime_type = await download_image_from_url(
+                        payload.image_url
+                    )
+                except ImageTooLargeError as error:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Изображение превышает допустимый размер",
+                    ) from error
+                except (
+                    aiohttp.ClientError,
+                    asyncio.TimeoutError,
+                    ValueError,
+                ) as error:
+                    logger.warning(
+                        "Image URL fetch rejected or failed: %s",
+                        type(error).__name__,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Не удалось безопасно загрузить изображение по URL",
+                    ) from error
+            elif payload.image_base64:
+                logger.info("📸 Обрабатываю изображение в формате base64")
+                compact_base64 = payload.image_base64.translate(
+                    str.maketrans("", "", " \n\t")
+                )
+                try:
+                    image_data = base64.b64decode(compact_base64, validate=True)
+                except (binascii.Error, ValueError) as error:
+                    logger.warning(
+                        "Image base64 decoding rejected (%s)",
+                        type(error).__name__,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Некорректный base64 формат"
+                    ) from error
+            else:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Некорректный base64 формат"
+                    detail="Необходимо предоставить image_url или image_base64"
                 )
-        
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Необходимо предоставить image_url или image_base64"
-            )
+
+            try:
+                image_data, mime_type = await run_in_threadpool(
+                    validate_image_data,
+                    image_data,
+                )
+            except ImageTooLargeError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Изображение превышает допустимые размеры",
+                ) from error
+            except UnsupportedImageFormatError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                    detail="Неподдерживаемый формат изображения",
+                ) from error
+            except ImageInputError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Некорректное изображение",
+                ) from error
+        finally:
+            _IMAGE_VALIDATION_SLOTS.release()
         
         # Конвертируем в base64 если загружали по URL
         image_b64 = base64.b64encode(image_data).decode()
@@ -2437,14 +3688,47 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
         # Вызываем Gemini
         logger.info("🤖 Отправляю изображение Gemini для анализа...")
         try:
-            response = await call_gemini_with_retry(
-                client=client,
-                model=GEMINI_MODEL,
-                contents=contents,
-                config=config
-            )
-            
-            response_text = response.text if response and response.text else ""
+            if not _AI_OPERATION_LIMITER.try_acquire():
+                set_observability_error(request, "capacity_unavailable")
+                logger.warning("AI operation capacity is exhausted")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="AI processing capacity is temporarily unavailable",
+                    headers={"Retry-After": "1"},
+                )
+            try:
+                async def call_image_provider():
+                    provider_response = await call_gemini_with_retry(
+                        client=client,
+                        model=GEMINI_MODEL,
+                        contents=contents,
+                        config=config,
+                        max_retries=1,
+                        deadline=image_operation_deadline,
+                    )
+                    if provider_response is None:
+                        return None
+                    return {"response_text": getattr(provider_response, "text", "")}
+
+                if AI_CACHE_ENABLED:
+                    provider_result = await ai_deduplicator.execute(
+                        image_cache_key,
+                        call_image_provider,
+                    )
+                    if isinstance(provider_result, dict):
+                        response_text = provider_result.get("response_text")
+                        if not isinstance(response_text, str):
+                            response_text = ""
+                    else:
+                        response_text = ""
+                else:
+                    provider_response = await call_image_provider()
+                    if provider_response is None:
+                        response_text = ""
+                    else:
+                        response_text = provider_response["response_text"]
+            finally:
+                _AI_OPERATION_LIMITER.release()
             
             # Парсим JSON ответ
             json_match = re.search(r'<json>(.*?)</json>', response_text, re.DOTALL)
@@ -2453,10 +3737,10 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
                     analysis_data = json.loads(json_match.group(1))
                     logger.info("✅ Успешно распарсен JSON от Gemini")
                 except json.JSONDecodeError as e:
-                    logger.error(f"❌ Ошибка парсинга JSON: {e}")
+                    logger.error("Gemini response JSON parsing failed")
                     raise ValueError("Ошибка при парсинге JSON")
             else:
-                logger.error(f"❌ JSON не найден в ответе Gemini: {response_text[:200]}")
+                logger.error("Gemini response did not contain the expected JSON wrapper")
                 raise ValueError("JSON не найден в ответе")
             
             # ✅ NEW: Проверяем качество анализа с помощью AIQualityValidator
@@ -2494,6 +3778,33 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
                 response_time_ms=duration_ms,
                 provider="gemini"
             )
+
+            if AI_CACHE_ENABLED:
+                cache_started = perf_counter()
+                try:
+                    await ai_response_cache.set(
+                        image_cache_key,
+                        {
+                            "analysis": analysis_data.get("analysis", ""),
+                            "asset_type": analysis_data.get("asset_type", "other"),
+                            "confidence": float(analysis_data.get("confidence", 0.5)),
+                            "mentioned_assets": analysis_data.get("mentioned_assets", []),
+                            "summary_text": analysis_data.get("summary_text", ""),
+                        },
+                        AI_CACHE_TTL_IMAGE_SECONDS,
+                    )
+                    record_cache_operation(
+                        "set",
+                        "stored",
+                        perf_counter() - cache_started,
+                    )
+                except CacheUnavailable as error:
+                    record_cache_operation(
+                        "set",
+                        "error",
+                        perf_counter() - cache_started,
+                    )
+                    set_observability_error(request, "cache_unavailable", error)
             
             return ImageAnalysisResponse(
                 analysis=analysis_data.get("analysis", ""),
@@ -2507,10 +3818,40 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
         
         except HTTPException:
             raise
+        except AIUsageBudgetRejected as error:
+            set_observability_error(request, "ai_budget_rejected", error)
+            record_ai_budget_rejected("gemini", str(error))
+            logger.warning("AI budget rejected image analysis")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="AI usage budget is exhausted",
+                headers={"Retry-After": "3600"},
+            ) from error
+        except AIUsageBudgetUnavailable as error:
+            set_observability_error(request, "ai_budget_unavailable", error)
+            logger.warning("AI usage budget unavailable for image analysis")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI usage budget is temporarily unavailable",
+                headers={"Retry-After": "1"},
+            ) from error
+        except AIDeadlineExpired as error:
+            set_observability_error(request, "ai_deadline_expired", error)
+            record_ai_deadline_expiration("analyze_image")
+            logger.warning("AI operation deadline expired for image analysis")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI operation deadline expired",
+                headers={"Retry-After": "1"},
+            ) from error
         except Exception as e:
             error_id = get_error_id()
-            logger.error(f"❌ Ошибка при вызове Gemini [ID: {error_id}]")
-            logger.debug(f"Details: {e}", exc_info=True)
+            set_observability_error(request, "external_api_failure", e)
+            logger.error(
+                "Gemini image analysis failed (error_id=%s, type=%s)",
+                error_id,
+                type(e).__name__,
+            )
             
             # PHASE 6b: Record error metrics
             error_type = type(e).__name__
@@ -2545,7 +3886,11 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
                     processing_time_ms=round(duration_ms, 2)
                 )
             except Exception as fallback_error:
-                logger.error(f"❌ Fallback также не сработал: {fallback_error}")
+                set_observability_error(request, "application_error", fallback_error)
+                logger.error(
+                    "Image analysis fallback failed (%s)",
+                    type(fallback_error).__name__,
+                )
                 request_counter["errors"] += 1
                 
                 # PHASE 6b: Record fallback failure metrics
@@ -2571,8 +3916,12 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
         raise
     except Exception as e:
         error_id = get_error_id()
-        logger.error(f"❌ Неожиданная ошибка [ID: {error_id}]")
-        logger.debug(f"Details: {e}", exc_info=True)
+        set_observability_error(request, "application_error", e)
+        logger.error(
+            "Unexpected image analysis error (error_id=%s, type=%s)",
+            error_id,
+            type(e).__name__,
+        )
         request_counter["errors"] += 1
         
         # PHASE 6b: Record error metrics
@@ -2587,6 +3936,9 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Ошибка сервера. ID: {error_id}"
         )
+    finally:
+        if image_operation_acquired:
+            _IMAGE_OPERATION_LIMITER.release()
 
 # =============================================================================
 # ENDPOINT: TEACHING LESSONS
@@ -2597,7 +3949,7 @@ async def analyze_image(payload: ImagePayload, request: Request) -> JSONResponse
     response_model=TeachingResponse,
     dependencies=[Depends(verify_api_key)],
 )
-async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
+async def teach_lesson(payload: TeachingPayload, request: Request) -> JSONResponse:
     """
     Создает интерактивный учебный урок по криптографии с встроенным AI.
     
@@ -2610,7 +3962,7 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
     topic = payload.topic
     difficulty = payload.difficulty_level
     
-    logger.info(f"📚 Запрос урока: {topic} ({difficulty})")
+    logger.info("Teaching lesson request received")
     
     try:
         # ✅ v0.37.7 FIX: Проверяем что уровень существует ДО загрузки
@@ -2619,11 +3971,11 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
         if difficulty not in available_difficulties:
             # Если expert не существует, используем advanced вместо beginner fallback
             if difficulty == "expert" and "advanced" in available_difficulties:
-                logger.info(f"📚 Уровень '{difficulty}' не в embedded, используем 'advanced' для expert request")
+                logger.info("Using the supported advanced lesson level")
                 difficulty = "advanced"
             elif not available_difficulties:
                 # Тема вообще не существует в embedded
-                logger.warning(f"⚠️ Тема '{topic}' не найдена в embedded_teacher")
+                logger.warning("Requested lesson topic is not available")
                 available_topics = get_all_topics()
                 duration_ms = (datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000
                 request_counter["fallback"] += 1
@@ -2649,11 +4001,11 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
                 )
             else:
                 # Уровень не существует, используем первый доступный
-                logger.warning(f"⚠️ Уровень '{difficulty}' не существует для '{topic}' (доступны: {available_difficulties}), используем '{available_difficulties[0]}'")
+                logger.warning("Requested lesson level is unavailable; using a supported level")
                 difficulty = available_difficulties[0]
         
         # Попробуем использовать встроенный урок (быстро и надежно)
-        logger.info(f"🎓 Ищу встроенный урок для '{topic}' ({difficulty})...")
+        logger.info("Looking up embedded lesson")
         
         embedded_lesson = get_embedded_lesson(topic, difficulty)
         
@@ -2682,7 +4034,7 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
             )
         
         # Если встроенного урока нет, предложим доступные топики
-        logger.warning(f"⚠️ Встроенный урок для '{topic}' не найден")
+        logger.warning("Embedded lesson is not available")
         available_topics = get_all_topics()
         logger.info(f"📚 Доступные топики: {', '.join(available_topics)}")
         
@@ -2710,8 +4062,11 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
             processing_time_ms=round(duration_ms, 2)
         )
     
+    except (asyncio.CancelledError, ClientDisconnect):
+        raise
     except Exception as e:
-        logger.error(f"❌ Ошибка при создании урока: {e}", exc_info=True)
+        set_observability_error(request, "application_error", e)
+        logger.error("Lesson creation failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         
         duration_ms = (datetime.now(timezone.utc) - start_time_request).total_seconds() * 1000
@@ -2733,7 +4088,7 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
         
         return TeachingResponse(
             lesson_title="Ошибка загрузки урока",
-            content=f"Произошла ошибка при загрузке урока: {str(e)}. Пожалуйста, попробуйте позже.",
+            content="Не удалось загрузить урок. Пожалуйста, попробуйте позже.",
             key_points=["Попробуйте позже", "Выберите другую тему", "Свяжитесь с поддержкой"],
             real_world_example="Система обучения временно работает с ограничениями.",
             practice_question="Что вы хотели бы изучить?",
@@ -2751,7 +4106,11 @@ async def teach_lesson(payload: TeachingPayload) -> JSONResponse:
     tags=["Drops"],
     dependencies=[Depends(verify_api_key)],
 )
-async def get_drops_endpoint(limit: int = 10, chain: str = "all") -> Dict[str, Any]:
+async def get_drops_endpoint(
+    request: Request,
+    limit: int = 10,
+    chain: str = "all",
+) -> Dict[str, Any]:
     """
     Получить информацию о свежих NFT дропах.
     
@@ -2782,7 +4141,8 @@ async def get_drops_endpoint(limit: int = 10, chain: str = "all") -> Dict[str, A
             cache_ttl_minutes=60
         )
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении дропов: {e}")
+        set_observability_error(request, "external_api_failure", e)
+        logger.error("NFT drops provider failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         return DropsResponse(
             drops=[],
@@ -2797,7 +4157,7 @@ async def get_drops_endpoint(limit: int = 10, chain: str = "all") -> Dict[str, A
     tags=["Drops"],
     dependencies=[Depends(verify_api_key)],
 )
-async def get_activities_endpoint() -> Dict[str, Any]:
+async def get_activities_endpoint(request: Request) -> Dict[str, Any]:
     """
     Получить информацию об активностях в топ-проектах.
     
@@ -2839,7 +4199,8 @@ async def get_activities_endpoint() -> Dict[str, Any]:
             cache_ttl_minutes=60
         )
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении активностей: {e}")
+        set_observability_error(request, "external_api_failure", e)
+        logger.error("Activities provider failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         return ActivitiesResponse(
             timestamp=datetime.now().isoformat()
@@ -2852,7 +4213,10 @@ async def get_activities_endpoint() -> Dict[str, Any]:
     tags=["Drops"],
     dependencies=[Depends(verify_api_key)],
 )
-async def get_trending_endpoint(limit: int = 10) -> DropsResponse:
+async def get_trending_endpoint(
+    request: Request,
+    limit: int = 10,
+) -> DropsResponse:
     """
     Получить список трендовых (вирусных) токенов за последние 24ч.
     
@@ -2879,7 +4243,8 @@ async def get_trending_endpoint(limit: int = 10) -> DropsResponse:
             cache_ttl_minutes=60
         )
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении трендовых токенов: {e}")
+        set_observability_error(request, "external_api_failure", e)
+        logger.error("Trending tokens provider failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         return DropsResponse(
             drops=[],
@@ -2894,7 +4259,7 @@ async def get_trending_endpoint(limit: int = 10) -> DropsResponse:
     tags=["Drops"],
     dependencies=[Depends(verify_api_key)],
 )
-async def get_token_info_endpoint(token_id: str) -> TokenInfoResponse:
+async def get_token_info_endpoint(token_id: str, request: Request) -> TokenInfoResponse:
     """
     Получить подробную информацию о конкретном токене.
     
@@ -2904,6 +4269,12 @@ async def get_token_info_endpoint(token_id: str) -> TokenInfoResponse:
     Returns:
         TokenInfoResponse с информацией о токене
     """
+    if len(token_id) > 128 or not re.fullmatch(r"[A-Za-z0-9._-]+", token_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid token identifier",
+        )
+
     try:
         request_counter["total"] += 1
         start_time = datetime.now(timezone.utc)
@@ -2919,12 +4290,13 @@ async def get_token_info_endpoint(token_id: str) -> TokenInfoResponse:
         
         return TokenInfoResponse(**token_info)
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении информации о токене: {e}")
+        set_observability_error(request, "external_api_failure", e)
+        logger.error("Token information provider failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         raise HTTPException(
             status_code=404,
-            detail=f"Токен не найден: {str(e)}"
-        )
+            detail="Токен не найден"
+        ) from None
 
 # =============================================================================
 # LEADERBOARD ENDPOINT (v0.17.0)
@@ -2937,6 +4309,7 @@ async def get_token_info_endpoint(token_id: str) -> TokenInfoResponse:
     dependencies=[Depends(verify_api_key)],
 )
 async def get_leaderboard_endpoint(
+    request: Request,
     period: str = Query("all", pattern="^(week|month|all)$"),
     limit: int = Query(10, ge=1, le=50),
     user_id: Optional[int] = Query(None)
@@ -2985,12 +4358,13 @@ async def get_leaderboard_endpoint(
         
         request_counter["success"] += 1
         
-        logger.info(f"📊 Leaderboard запрос: period={period}, limit={limit}, user_id={user_id}")
+        logger.info("Leaderboard request completed")
         
         return leaderboard_response
         
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении рейтинга: {e}")
+        set_observability_error(request, "application_error", e)
+        logger.error("Leaderboard request failed (%s)", type(e).__name__)
         request_counter["errors"] += 1
         raise HTTPException(
             status_code=500,
@@ -3024,7 +4398,8 @@ async def get_dialogue_metrics(request: Request) -> dict:
             "data": metrics
         }
     except Exception as e:
-        logger.error(f"❌ Ошибка получения метрик: {e}")
+        set_observability_error(request, "application_error", e)
+        logger.error("Dialogue metrics retrieval failed (%s)", type(e).__name__)
         return {
             "status": "error",
             "error": str(e)
@@ -3033,6 +4408,29 @@ async def get_dialogue_metrics(request: Request) -> dict:
 # =============================================================================
 # ОБРАБОТЧИКИ ОШИБОК
 # =============================================================================
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    errors = exc.errors()
+    invalid_json = any(error.get("type") == "json_invalid" for error in errors)
+    set_observability_error(request, "validation_error")
+    return JSONResponse(
+        status_code=(
+            status.HTTP_400_BAD_REQUEST
+            if invalid_json
+            else status.HTTP_422_UNPROCESSABLE_ENTITY
+        ),
+        content={
+            "simplified_text": (
+                "Invalid JSON" if invalid_json else "Request validation failed"
+            ),
+            "cached": False,
+            "processing_time_ms": None,
+        },
+    )
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
@@ -3050,7 +4448,8 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Обработка всех необработанных исключений."""
-    logger.error(f"🔥 Необработанное исключение: {exc}", exc_info=True)
+    set_observability_error(request, "application_error", exc)
+    logger.error("Unhandled application exception (%s)", type(exc).__name__)
     
     return JSONResponse(
         status_code=500,
@@ -3078,6 +4477,7 @@ if __name__ == "__main__":
         port=port,
         reload=False,
         log_level="info",
+        access_log=False,
         proxy_headers=True,
         forwarded_allow_ips=_parse_trusted_proxy_ips(
             os.getenv("FORWARDED_ALLOW_IPS", "127.0.0.1,::1")

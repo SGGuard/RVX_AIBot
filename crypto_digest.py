@@ -78,14 +78,10 @@ class CryptoDigestCollector:
                     logger.info(f"✅ Market data fetched: {len(data)} coins")
                     return data
                 else:
-                    try:
-                        error_text = await resp.text()
-                        logger.error(f"❌ CoinGecko API error: {resp.status} - {error_text[:200]}")
-                    except:
-                        logger.error(f"❌ CoinGecko API error: {resp.status}")
+                    logger.error("CoinGecko API returned HTTP %s", resp.status)
                     return []
-        except Exception as e:
-            logger.error(f"❌ Error fetching market data: {e}", exc_info=True)
+        except Exception as error:
+            logger.error("Market data fetch failed (%s)", type(error).__name__)
             return []
     
     async def get_fear_greed_index(self) -> Optional[Dict]:
@@ -103,11 +99,10 @@ class CryptoDigestCollector:
                     data = await resp.json()
                     return data.get("data", {})
                 else:
-                    error_text = await resp.text()
-                    logger.warning(f"⚠️ Fear & Greed API error: {resp.status} - {error_text[:200]}")
+                    logger.warning("Fear & Greed API returned HTTP %s", resp.status)
                     return None
-        except Exception as e:
-            logger.error(f"Error fetching fear & greed: {e}")
+        except Exception as error:
+            logger.error("Fear & Greed fetch failed (%s)", type(error).__name__)
             return None
     
     async def get_gainers_losers(self) -> Dict:
@@ -136,11 +131,10 @@ class CryptoDigestCollector:
                         ][:15]  # Берем до 15 после фильтрации
                         logger.info(f"✅ Gainers fetched: {len(gainers)} coins (after filtering)")
                     else:
-                        error_text = await resp.text()
-                        logger.error(f"❌ Gainers API error: {resp.status} - {error_text[:200]}")
+                        logger.error("Gainers API returned HTTP %s", resp.status)
                         gainers = []
-            except Exception as e:
-                logger.error(f"Error fetching gainers: {e}", exc_info=True)
+            except Exception as error:
+                logger.error("Gainers fetch failed (%s)", type(error).__name__)
                 gainers = []
             
             # Losers - берем больше для фильтрации
@@ -163,16 +157,15 @@ class CryptoDigestCollector:
                         ][:15]  # Берем до 15 после фильтрации
                         logger.info(f"✅ Losers fetched: {len(losers)} coins (after filtering)")
                     else:
-                        error_text = await resp.text()
-                        logger.error(f"❌ Losers API error: {resp.status} - {error_text[:200]}")
+                        logger.error("Losers API returned HTTP %s", resp.status)
                         losers = []
-            except Exception as e:
-                logger.error(f"Error fetching losers: {e}", exc_info=True)
+            except Exception as error:
+                logger.error("Losers fetch failed (%s)", type(error).__name__)
                 losers = []
             
             return {"gainers": gainers, "losers": losers}
-        except Exception as e:
-            logger.error(f"Error in get_gainers_losers: {e}", exc_info=True)
+        except Exception as error:
+            logger.error("Gainers/losers collection failed (%s)", type(error).__name__)
             return {"gainers": [], "losers": []}
     
     async def get_global_market_data(self) -> Dict:
@@ -187,14 +180,10 @@ class CryptoDigestCollector:
                     logger.info(f"✅ Global market data fetched")
                     return data
                 else:
-                    try:
-                        error_text = await resp.text()
-                        logger.error(f"❌ Global market API error: {resp.status} - {error_text[:200]}")
-                    except:
-                        logger.error(f"❌ Global market API error: {resp.status}")
+                    logger.error("Global market API returned HTTP %s", resp.status)
                     return {}
-        except Exception as e:
-            logger.error(f"Error fetching global market data: {e}", exc_info=True)
+        except Exception as error:
+            logger.error("Global market data fetch failed (%s)", type(error).__name__)
             return {}
 
 
@@ -224,8 +213,8 @@ class NewsCollector:
                     all_news.append(news_item)
             
             return all_news[:limit]
-        except Exception as e:
-            logger.error(f"Error fetching news: {e}")
+        except Exception as error:
+            logger.error("News fetch failed (%s)", type(error).__name__)
             return []
 
 
@@ -341,8 +330,8 @@ class FinanceNewsCollector:
             
             logger.info(f"📅 Events for {today_name}: {len(events)} events found")
             return events
-        except Exception as e:
-            logger.error(f"Error getting events: {e}")
+        except Exception as error:
+            logger.error("Event collection failed (%s)", type(error).__name__)
             return []
 
 
@@ -366,8 +355,8 @@ async def collect_digest_data() -> Dict:
             "events": events,
             "timestamp": datetime.now(timezone.utc)
         }
-    except Exception as e:
-        logger.error(f"Error collecting digest data: {e}")
+    except Exception as error:
+        logger.error("Digest data collection failed (%s)", type(error).__name__)
         return {
             "market_data": [],
             "gainers_losers": {"gainers": [], "losers": []},

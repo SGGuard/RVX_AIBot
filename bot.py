@@ -15299,7 +15299,10 @@ def main() -> None:
                 
                 loop.run_until_complete(init_scheduler())
             except Exception as e:
-                logger.error(f"⚠️ Failed to initialize digest scheduler: {e}")
+                logger.error(
+                    "Failed to initialize digest scheduler (%s)",
+                    type(e).__name__,
+                )
                 # Don't fail if digest scheduler fails - bot should still work
             
             # CRITICAL: Delete any webhook to ensure polling mode works
@@ -15346,7 +15349,7 @@ def main() -> None:
                     loop.run_until_complete(shutdown_scheduler())
                     logger.info(f"Daily digest scheduler stopped")
             except Exception as e:
-                logger.debug(f"Error stopping digest scheduler: {e}")
+                logger.debug("Error stopping digest scheduler (%s)", type(e).__name__)
             
             # Clean shutdown - don't close loop to prevent "Event loop is closed" error
             try:

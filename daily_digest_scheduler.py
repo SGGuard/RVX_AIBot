@@ -18,7 +18,7 @@ from typing import Optional
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from telegram import Bot
-from telegram.error import TelegramError
+from telegram.error import NetworkError, RetryAfter
 from dotenv import load_dotenv
 
 from crypto_digest import collect_digest_data
@@ -27,6 +27,13 @@ from digest_formatter import format_digest
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+_sleep = asyncio.sleep
+
+MAX_SEND_RETRIES = 3
+MAX_RETRY_DELAY_SECONDS = 30
+DATA_COLLECTION_ATTEMPTS = 3
+DIGEST_SHUTDOWN_GRACE_SECONDS = 5
+DIGEST_SHUTDOWN_CANCEL_SECONDS = 1
 
 # ============================================================================
 # КОНФИГУРАЦИЯ
@@ -49,73 +56,121 @@ class DailyDigestScheduler:
         self.scheduler: Optional[AsyncIOScheduler] = None
         self.bot: Optional[Bot] = None
         self.is_running = False
+        self._active_digest_task: Optional[asyncio.Task[None]] = None
+        self._lifecycle_lock = asyncio.Lock()
         
-    async def initialize(self):
+    async def initialize(self) -> None:
         """Инициализировать планировщик и бота"""
-        try:
-            self.bot = Bot(token=TELEGRAM_BOT_TOKEN)
-            self.scheduler = AsyncIOScheduler()
-            
-            # Добавляем задачу отправки дайджеста
-            if DIGEST_ENABLED:
-                self.scheduler.add_job(
-                    self.send_daily_digest,
-                    CronTrigger(
-                        hour=DIGEST_HOUR,
-                        minute=DIGEST_MINUTE,
-                        timezone=DIGEST_TIMEZONE
-                    ),
-                    id='daily_digest',
-                    name='Daily Crypto Digest',
-                    misfire_grace_time=300,  # 5 минут допуска
-                    max_instances=1  # Только один экземпляр в раз
+        async with self._lifecycle_lock:
+            if self.is_running:
+                return
+
+            if self.scheduler is not None or self.bot is not None:
+                await self._stop_unlocked()
+
+            try:
+                self.bot = Bot(token=TELEGRAM_BOT_TOKEN)
+                self.scheduler = AsyncIOScheduler()
+
+                if DIGEST_ENABLED:
+                    self.scheduler.add_job(
+                        self.send_daily_digest,
+                        CronTrigger(
+                            hour=DIGEST_HOUR,
+                            minute=DIGEST_MINUTE,
+                            timezone=DIGEST_TIMEZONE,
+                        ),
+                        id="daily_digest",
+                        name="Daily Crypto Digest",
+                        misfire_grace_time=300,
+                        max_instances=1,
+                        coalesce=True,
+                        replace_existing=True,
+                    )
+                    logger.info(
+                        "Daily digest scheduled for %02d:%02d %s",
+                        DIGEST_HOUR,
+                        DIGEST_MINUTE,
+                        DIGEST_TIMEZONE,
+                    )
+                else:
+                    logger.info("Daily digest is disabled")
+
+                self.scheduler.start()
+                self.is_running = True
+                logger.info("Digest scheduler started")
+            except Exception as error:
+                logger.error(
+                    "Digest scheduler initialization failed (%s)",
+                    type(error).__name__,
                 )
-                logger.info(f"✅ Daily digest scheduled for {DIGEST_HOUR:02d}:{DIGEST_MINUTE:02d} UTC")
-                logger.info(f"📢 Channel: {DIGEST_CHANNEL_ID}")
-            else:
-                logger.info("⏸️ Daily digest is disabled (DIGEST_ENABLED=false)")
-            
-            self.scheduler.start()
-            self.is_running = True
-            logger.info("🚀 Digest scheduler started")
-            
-        except Exception as e:
-            logger.error(f"❌ Error initializing digest scheduler: {e}")
-            raise
+                try:
+                    await self._stop_unlocked()
+                except Exception as cleanup_error:
+                    logger.error(
+                        "Digest scheduler initialization cleanup failed (%s)",
+                        type(cleanup_error).__name__,
+                    )
+                raise
     
-    async def send_daily_digest(self):
+    async def send_daily_digest(self) -> None:
         """Собрать и отправить ежедневный дайджест"""
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            active_task = self._active_digest_task
+            if active_task is not None and not active_task.done() and active_task is not current_task:
+                logger.warning("Skipping duplicate daily digest run")
+                return
+            self._active_digest_task = current_task
+
         try:
-            logger.info(f"🔄 Starting daily digest collection at {datetime.now().isoformat()}")
-            
-            # Собираем данные
-            digest_data = await collect_digest_data()
-            
-            if not digest_data.get("market_data"):
-                logger.warning("⚠️ No market data collected, skipping digest send")
+            logger.info("Starting daily digest collection at %s", datetime.now().isoformat())
+            digest_data: Optional[dict] = None
+            for attempt in range(1, DATA_COLLECTION_ATTEMPTS + 1):
+                digest_data = await collect_digest_data()
+                if digest_data.get("market_data"):
+                    break
+                if attempt < DATA_COLLECTION_ATTEMPTS:
+                    retry_delay = min(2 ** attempt, MAX_RETRY_DELAY_SECONDS)
+                    logger.warning(
+                        "Digest data unavailable (attempt %d/%d); retrying in %ss",
+                        attempt,
+                        DATA_COLLECTION_ATTEMPTS,
+                        retry_delay,
+                    )
+                    await _sleep(retry_delay)
+            else:
+                logger.warning("Digest data unavailable after %d attempts", DATA_COLLECTION_ATTEMPTS)
                 return
-            
-            # Форматируем
+
+            if digest_data is None:
+                return
             formatted_digest = format_digest(digest_data)
-            
             if not formatted_digest:
-                logger.warning("⚠️ Formatted digest is empty, skipping send")
+                logger.warning("Formatted digest is empty; skipping send")
                 return
-            
-            # Отправляем в канал
+
             await self.send_message_safe(
                 chat_id=DIGEST_CHANNEL_ID,
                 text=formatted_digest,
-                parse_mode='HTML'
+                parse_mode="HTML",
             )
-            
-            logger.info("✅ Daily digest sent successfully")
-            
-        except Exception as e:
-            logger.error(f"❌ Error sending daily digest: {e}", exc_info=True)
-    
-    async def send_message_safe(self, chat_id: str, text: str, parse_mode: str = 'HTML', 
-                                max_retries: int = 3):
+            logger.info("Daily digest sent successfully")
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error("Daily digest job failed (%s)", type(error).__name__)
+        finally:
+            if self._active_digest_task is current_task:
+                self._active_digest_task = None
+
+    async def send_message_safe(
+        self,
+        chat_id: str,
+        text: str,
+        parse_mode: str = "HTML",
+        max_retries: int = MAX_SEND_RETRIES,
+    ) -> None:
         """
         Безопасно отправить сообщение с повторными попытками
         
@@ -125,9 +180,12 @@ class DailyDigestScheduler:
             parse_mode: Режим парсинга (HTML или Markdown)
             max_retries: Максимум попыток отправки
         """
-        if not self.bot:
-            logger.error("❌ Bot is not initialized")
-            return
+        if self.bot is None:
+            raise RuntimeError("Digest bot is not initialized")
+        if not text.strip():
+            raise ValueError("Digest message cannot be empty")
+        if not 1 <= max_retries <= MAX_SEND_RETRIES:
+            raise ValueError(f"max_retries must be between 1 and {MAX_SEND_RETRIES}")
         
         # Преобразуем числовой ID группы в правильный формат для Telegram
         # Приватные группы: 1003228919683 -> -1001003228919683
@@ -137,69 +195,156 @@ class DailyDigestScheduler:
             if channel_id_int > 0:
                 final_chat_id = -100 * (channel_id_int // 1000) - (channel_id_int % 1000)
         
-        # Разбиваем на чанки если сообщение больше 4096 символов
         chunks = self._split_message(text, max_length=4096)
-        
-        for attempt in range(max_retries):
-            try:
-                for i, chunk in enumerate(chunks):
-                    message = await self.bot.send_message(
+
+        for chunk_index, chunk in enumerate(chunks, start=1):
+            for attempt in range(1, max_retries + 1):
+                try:
+                    await self.bot.send_message(
                         chat_id=final_chat_id,
                         text=chunk,
                         parse_mode=parse_mode
                     )
-                    
-                    if i == 0:
-                        logger.info(f"✅ Message sent to {chat_id} (part {i+1}/{len(chunks)})")
-                    else:
-                        logger.info(f"✅ Message part {i+1}/{len(chunks)} sent")
-                
-                break  # Успешно отправили
-                
-            except TelegramError as e:
-                logger.error(f"⚠️ Attempt {attempt+1}/{max_retries} failed: {e}")
-                
-                if attempt < max_retries - 1:
-                    wait_time = (attempt + 1) * 2  # Экспоненциальная задержка
-                    logger.info(f"⏳ Waiting {wait_time}s before retry...")
-                    await asyncio.sleep(wait_time)
-                else:
-                    logger.error(f"❌ Failed to send message after {max_retries} attempts")
-                    raise
-    
+
+                    logger.info("Digest message chunk sent (%d/%d)", chunk_index, len(chunks))
+                    break
+                except RetryAfter as error:
+                    if attempt == max_retries:
+                        raise
+                    retry_delay = min(max(0, error.retry_after), MAX_RETRY_DELAY_SECONDS)
+                except NetworkError:
+                    if attempt == max_retries:
+                        raise
+                    retry_delay = min(2 ** attempt, MAX_RETRY_DELAY_SECONDS)
+
+                logger.warning(
+                    "Transient Telegram send failure (%d/%d); retrying chunk %d in %ss",
+                    attempt,
+                    max_retries,
+                    chunk_index,
+                    retry_delay,
+                )
+                await _sleep(retry_delay)
+
     @staticmethod
-    def _split_message(text: str, max_length: int = 4096) -> list:
+    def _split_message(text: str, max_length: int = 4096) -> list[str]:
         """
         Разбить сообщение на части если оно слишком длинное
         """
+        if max_length < 1:
+            raise ValueError("max_length must be positive")
         if len(text) <= max_length:
             return [text]
-        
+
         parts = []
         current_part = ""
-        
-        for line in text.split('\n'):
-            if len(current_part) + len(line) + 1 > max_length:
+
+        for line in text.split("\n"):
+            while len(line) > max_length:
+                if current_part:
+                    parts.append(current_part)
+                    current_part = ""
+                parts.append(line[:max_length])
+                line = line[max_length:]
+
+            if len(current_part) + len(line) + bool(current_part) > max_length:
                 if current_part:
                     parts.append(current_part)
                 current_part = line
             else:
-                current_part += ('\n' if current_part else '') + line
-        
+                current_part += ("\n" if current_part else "") + line
+
         if current_part:
             parts.append(current_part)
-        
+
         return parts
-    
-    async def stop(self):
-        """Остановить планировщик"""
-        if self.scheduler and self.scheduler.running:
-            self.scheduler.shutdown()
-            self.is_running = False
-            logger.info("✅ Digest scheduler stopped")
-        
-        if self.bot:
-            await self.bot.close()
+
+    async def stop(self) -> None:
+        """Остановить планировщик и дождаться активной отправки."""
+        async with self._lifecycle_lock:
+            await self._stop_unlocked()
+
+    async def _stop_unlocked(self) -> None:
+        failures = []
+        shutdown_cancelled = False
+        scheduler = self.scheduler
+        if scheduler is not None and scheduler.running:
+            try:
+                scheduler.pause()
+            except Exception as error:
+                failures.append(type(error).__name__)
+                logger.error("Digest scheduler pause failed (%s)", type(error).__name__)
+            except asyncio.CancelledError:
+                shutdown_cancelled = True
+                logger.warning("Digest scheduler pause was cancelled")
+
+        active_task = self._active_digest_task
+        if active_task is not None and active_task is not asyncio.current_task():
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(active_task),
+                    timeout=DIGEST_SHUTDOWN_GRACE_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                active_task.cancel()
+                done, _ = await asyncio.wait(
+                    {active_task},
+                    timeout=DIGEST_SHUTDOWN_CANCEL_SECONDS,
+                )
+                if not done:
+                    failures.append("active_task_timeout")
+                    logger.error("Active digest task did not stop after cancellation")
+            except asyncio.CancelledError:
+                if not active_task.cancelled():
+                    active_task.cancel()
+                    shutdown_cancelled = True
+                    logger.warning("Digest shutdown was cancelled while waiting for the active job")
+                    done, _ = await asyncio.wait(
+                        {active_task},
+                        timeout=DIGEST_SHUTDOWN_CANCEL_SECONDS,
+                    )
+                    if not done:
+                        failures.append("active_task_timeout")
+                        logger.error("Active digest task did not stop after shutdown cancellation")
+            except Exception as error:
+                failures.append(type(error).__name__)
+                logger.error("Active digest task failed during shutdown (%s)", type(error).__name__)
+
+        if scheduler is not None and scheduler.running:
+            try:
+                scheduler.shutdown(wait=False)
+                await _sleep(0)
+                if scheduler.running:
+                    raise RuntimeError("scheduler is still running")
+                self.scheduler = None
+            except Exception as error:
+                failures.append(type(error).__name__)
+                logger.error("Digest scheduler shutdown failed (%s)", type(error).__name__)
+            except asyncio.CancelledError:
+                shutdown_cancelled = True
+                logger.warning("Digest scheduler shutdown was cancelled")
+        elif scheduler is not None and not scheduler.running:
+            self.scheduler = None
+
+        bot = self.bot
+        if bot is not None:
+            try:
+                await bot.close()
+                self.bot = None
+            except Exception as error:
+                failures.append(type(error).__name__)
+                logger.error("Digest bot close failed (%s)", type(error).__name__)
+            except asyncio.CancelledError:
+                shutdown_cancelled = True
+                logger.warning("Digest bot close was cancelled")
+
+        self.is_running = self.scheduler is not None and self.scheduler.running
+        if not self.is_running and self.bot is None:
+            logger.info("Digest scheduler stopped")
+        if shutdown_cancelled:
+            raise asyncio.CancelledError
+        if failures:
+            raise RuntimeError("Digest scheduler shutdown was incomplete")
 
 
 # ============================================================================
@@ -207,26 +352,41 @@ class DailyDigestScheduler:
 # ============================================================================
 
 _digest_scheduler: Optional[DailyDigestScheduler] = None
+_digest_scheduler_lock = asyncio.Lock()
 
 
 async def initialize_digest_scheduler() -> DailyDigestScheduler:
     """Инициализировать глобальный планировщик дайджеста"""
     global _digest_scheduler
-    
-    if _digest_scheduler is None:
-        _digest_scheduler = DailyDigestScheduler()
-        await _digest_scheduler.initialize()
-    
-    return _digest_scheduler
+
+    async with _digest_scheduler_lock:
+        if _digest_scheduler is not None and _digest_scheduler.is_running:
+            return _digest_scheduler
+        if _digest_scheduler is not None:
+            await _digest_scheduler.stop()
+
+        scheduler = DailyDigestScheduler()
+        await scheduler.initialize()
+        _digest_scheduler = scheduler
+        return scheduler
 
 
 async def stop_digest_scheduler():
     """Остановить глобальный планировщик дайджеста"""
     global _digest_scheduler
-    
-    if _digest_scheduler:
-        await _digest_scheduler.stop()
-        _digest_scheduler = None
+
+    async with _digest_scheduler_lock:
+        if _digest_scheduler is None:
+            return
+        scheduler = _digest_scheduler
+        await scheduler.stop()
+        active_task = scheduler._active_digest_task
+        if (
+            scheduler.scheduler is None
+            and scheduler.bot is None
+            and (active_task is None or active_task.done())
+        ):
+            _digest_scheduler = None
 
 
 def get_digest_scheduler() -> Optional[DailyDigestScheduler]:
