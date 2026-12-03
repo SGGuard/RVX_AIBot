@@ -20,8 +20,8 @@ import asyncio
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 from pathlib import Path
-from tenacity import retry, stop_after_attempt, wait_exponential
 from dotenv import load_dotenv
+import httpx
 
 # Load environment variables with explicit path for Railway compatibility
 env_path = Path(__file__).parent / ".env"
@@ -31,8 +31,11 @@ else:
     load_dotenv(verbose=True)
 
 # AI Providers
-from openai import OpenAI
+from openai import APIError as OpenAIAPIError
+from openai import AsyncOpenAI
 from google import genai
+from google.genai.errors import APIError as GeminiAPIError
+from google.genai import types
 
 logger = logging.getLogger("EmbeddedAnalyzer")
 
@@ -145,8 +148,8 @@ def extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
                 return data
         
         return None
-    except (json.JSONDecodeError, AttributeError) as e:
-        logger.warning(f"Failed to extract JSON: {e}")
+    except (json.JSONDecodeError, AttributeError) as error:
+        logger.warning("Failed to extract provider JSON (%s)", type(error).__name__)
         return None
 
 def sanitize_input(text: str, max_length: int = 4096) -> str:
@@ -191,6 +194,24 @@ def validate_response(response: Dict[str, Any]) -> bool:
     
     return True
 
+
+def _extract_completion_text(response: Any) -> Optional[str]:
+    try:
+        content = response.choices[0].message.content
+    except (AttributeError, IndexError, TypeError):
+        return None
+    return content.strip() if isinstance(content, str) and content.strip() else None
+
+
+def _log_provider_failure(provider: str, error: Exception) -> None:
+    status_code = getattr(error, "status_code", getattr(error, "code", None))
+    logger.warning(
+        "%s provider failed (type=%s, status=%s)",
+        provider,
+        type(error).__name__,
+        status_code if isinstance(status_code, int) else "n/a",
+    )
+
 def fallback_analysis(news_text: str) -> Dict[str, str]:
     """Fallback response when all providers fail."""
     return {
@@ -210,7 +231,6 @@ Recommendation: Follow up with official sources and market data for confirmation
 # AI PROVIDER IMPLEMENTATIONS
 # ============================================================================
 
-@retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=1, min=1, max=5))
 async def analyze_with_groq(text: str, language: str = "ru") -> Optional[Dict[str, Any]]:
     """Analyze news using Groq (Primary provider)."""
     if not GROQ_API_KEY:
@@ -219,27 +239,29 @@ async def analyze_with_groq(text: str, language: str = "ru") -> Optional[Dict[st
     
     try:
         system_prompt = get_system_prompt(language)
-        def call_groq():
-            client = OpenAI(
-                api_key=GROQ_API_KEY,
-                base_url="https://api.groq.com/openai/v1"
+        async with AsyncOpenAI(
+            api_key=GROQ_API_KEY,
+            base_url="https://api.groq.com/openai/v1",
+            timeout=GROQ_TIMEOUT,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text},
+                    ],
+                    temperature=0.3,
+                    max_tokens=1000,
+                ),
+                timeout=GROQ_TIMEOUT,
             )
-            return client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text}
-                ],
-                temperature=0.3,
-                max_tokens=1000,
-            )
-        
-        response = await asyncio.wait_for(
-            asyncio.to_thread(call_groq),
-            timeout=GROQ_TIMEOUT
-        )
-        
-        result_text = response.choices[0].message.content
+
+        result_text = _extract_completion_text(response)
+        if result_text is None:
+            logger.warning("Groq returned an empty or malformed response")
+            return None
         parsed = extract_json_from_response(result_text)
         
         if parsed and validate_response(parsed):
@@ -249,14 +271,15 @@ async def analyze_with_groq(text: str, language: str = "ru") -> Optional[Dict[st
         logger.warning("Invalid response from Groq")
         return None
         
-    except asyncio.TimeoutError:
-        logger.warning(f"Groq timeout after {GROQ_TIMEOUT}s")
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError as error:
+        logger.warning("Groq request timed out (timeout=%ss)", GROQ_TIMEOUT)
         return None
-    except Exception as e:
-        logger.warning(f"Groq error: {e}")
+    except (OpenAIAPIError, httpx.HTTPError) as error:
+        _log_provider_failure("Groq", error)
         return None
 
-@retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=1, min=1, max=5))
 async def analyze_with_mistral(text: str, language: str = "ru") -> Optional[Dict[str, Any]]:
     """Analyze news using Mistral (First fallback)."""
     if not MISTRAL_API_KEY:
@@ -265,27 +288,29 @@ async def analyze_with_mistral(text: str, language: str = "ru") -> Optional[Dict
     
     try:
         system_prompt = get_system_prompt(language)
-        def call_mistral():
-            client = OpenAI(
-                api_key=MISTRAL_API_KEY,
-                base_url="https://api.mistral.ai/v1"
+        async with AsyncOpenAI(
+            api_key=MISTRAL_API_KEY,
+            base_url="https://api.mistral.ai/v1",
+            timeout=MISTRAL_TIMEOUT,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=MISTRAL_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text},
+                    ],
+                    temperature=0.3,
+                    max_tokens=1000,
+                ),
+                timeout=MISTRAL_TIMEOUT,
             )
-            return client.chat.completions.create(
-                model=MISTRAL_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text}
-                ],
-                temperature=0.3,
-                max_tokens=1000,
-            )
-        
-        response = await asyncio.wait_for(
-            asyncio.to_thread(call_mistral),
-            timeout=MISTRAL_TIMEOUT
-        )
-        
-        result_text = response.choices[0].message.content
+
+        result_text = _extract_completion_text(response)
+        if result_text is None:
+            logger.warning("Mistral returned an empty or malformed response")
+            return None
         parsed = extract_json_from_response(result_text)
         
         if parsed and validate_response(parsed):
@@ -295,14 +320,15 @@ async def analyze_with_mistral(text: str, language: str = "ru") -> Optional[Dict
         logger.warning("Invalid response from Mistral")
         return None
         
-    except asyncio.TimeoutError:
-        logger.warning(f"Mistral timeout after {MISTRAL_TIMEOUT}s")
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError as error:
+        logger.warning("Mistral request timed out (timeout=%ss)", MISTRAL_TIMEOUT)
         return None
-    except Exception as e:
-        logger.warning(f"Mistral error: {e}")
+    except (OpenAIAPIError, httpx.HTTPError) as error:
+        _log_provider_failure("Mistral", error)
         return None
 
-@retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=1, min=1, max=5))
 async def analyze_with_gemini(text: str, language: str = "ru") -> Optional[Dict[str, Any]]:
     """Analyze news using Gemini (Last fallback)."""
     if not GEMINI_API_KEY:
@@ -311,31 +337,46 @@ async def analyze_with_gemini(text: str, language: str = "ru") -> Optional[Dict[
     
     try:
         system_prompt = get_system_prompt(language)
-        def call_gemini():
-            # Use new google.genai Client API
-            client = genai.Client(api_key=GEMINI_API_KEY)
-            
-            # Prepare full prompt
-            full_prompt = f"{system_prompt}\n\n{text}"
-            
-            # Call the API
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=full_prompt,
-                config={
-                    "temperature": 0.3,
-                    "max_output_tokens": 1000,
-                }
-            )
-            return response
-        
-        # Use sync API with timeout
-        response = await asyncio.wait_for(
-            asyncio.to_thread(call_gemini),
-            timeout=GEMINI_TIMEOUT
+        client = genai.Client(
+            api_key=GEMINI_API_KEY,
+            http_options=types.HttpOptions(
+                timeout=GEMINI_TIMEOUT * 1000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
-        
-        result_text = response.text
+        try:
+            full_prompt = f"{system_prompt}\n\n{text}"
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=full_prompt,
+                    config={
+                        "temperature": 0.3,
+                        "max_output_tokens": 1000,
+                    },
+                ),
+                timeout=GEMINI_TIMEOUT,
+            )
+        finally:
+            try:
+                await client.aio.aclose()
+            except Exception as error:
+                logger.warning(
+                    "Gemini async client close failed (%s)",
+                    type(error).__name__,
+                )
+            try:
+                client.close()
+            except Exception as error:
+                logger.warning(
+                    "Gemini client close failed (%s)",
+                    type(error).__name__,
+                )
+
+        result_text = getattr(response, "text", None)
+        if not isinstance(result_text, str) or not result_text.strip():
+            logger.warning("Gemini returned an empty or malformed response")
+            return None
         parsed = extract_json_from_response(result_text)
         
         if parsed and validate_response(parsed):
@@ -345,14 +386,15 @@ async def analyze_with_gemini(text: str, language: str = "ru") -> Optional[Dict[
         logger.warning("Invalid response from Gemini")
         return None
         
-    except asyncio.TimeoutError:
-        logger.warning(f"Gemini timeout after {GEMINI_TIMEOUT}s")
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError as error:
+        logger.warning("Gemini request timed out (timeout=%ss)", GEMINI_TIMEOUT)
         return None
-    except Exception as e:
-        logger.warning(f"Gemini error: {e}")
+    except (GeminiAPIError, httpx.HTTPError) as error:
+        _log_provider_failure("Gemini", error)
         return None
 
-@retry(stop=stop_after_attempt(2), wait=wait_exponential(multiplier=1, min=1, max=5))
 async def analyze_with_deepseek(text: str, language: str = "ru") -> Optional[Dict[str, Any]]:
     """Analyze news using DeepSeek (Alternative provider)."""
     if not DEEPSEEK_API_KEY:
@@ -361,27 +403,29 @@ async def analyze_with_deepseek(text: str, language: str = "ru") -> Optional[Dic
     
     try:
         system_prompt = get_system_prompt(language)
-        def call_deepseek():
-            client = OpenAI(
-                api_key=DEEPSEEK_API_KEY,
-                base_url="https://api.deepseek.com/beta"
+        async with AsyncOpenAI(
+            api_key=DEEPSEEK_API_KEY,
+            base_url="https://api.deepseek.com/beta",
+            timeout=DEEPSEEK_TIMEOUT,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=DEEPSEEK_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": text},
+                    ],
+                    temperature=0.3,
+                    max_tokens=1000,
+                ),
+                timeout=DEEPSEEK_TIMEOUT,
             )
-            return client.chat.completions.create(
-                model=DEEPSEEK_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": text}
-                ],
-                temperature=0.3,
-                max_tokens=1000,
-            )
-        
-        response = await asyncio.wait_for(
-            asyncio.to_thread(call_deepseek),
-            timeout=DEEPSEEK_TIMEOUT
-        )
-        
-        result_text = response.choices[0].message.content
+
+        result_text = _extract_completion_text(response)
+        if result_text is None:
+            logger.warning("DeepSeek returned an empty or malformed response")
+            return None
         parsed = extract_json_from_response(result_text)
         
         if parsed and validate_response(parsed):
@@ -391,11 +435,13 @@ async def analyze_with_deepseek(text: str, language: str = "ru") -> Optional[Dic
         logger.warning("Invalid response from DeepSeek")
         return None
         
-    except asyncio.TimeoutError:
-        logger.warning(f"DeepSeek timeout after {DEEPSEEK_TIMEOUT}s")
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError as error:
+        logger.warning("DeepSeek request timed out (timeout=%ss)", DEEPSEEK_TIMEOUT)
         return None
-    except Exception as e:
-        logger.warning(f"DeepSeek error: {e}")
+    except (OpenAIAPIError, httpx.HTTPError) as error:
+        _log_provider_failure("DeepSeek", error)
         return None
 
 # ============================================================================
@@ -430,8 +476,8 @@ async def analyze_news(
     # Sanitize input
     try:
         clean_text = sanitize_input(news_text)
-    except ValueError as e:
-        logger.error(f"Input validation error: {e}")
+    except ValueError as error:
+        logger.error("Input validation failed (%s)", type(error).__name__)
         return {
             "simplified_text": "Error: Invalid input text",
             "impact_points": ["Unable to analyze: invalid input"],
@@ -451,7 +497,7 @@ async def analyze_news(
             cached_response["cached"] = True
             return cached_response
     
-    logger.info(f"🔄 Analyzing with fallback chain: {len(clean_text)} chars | User: {user_id}")
+    logger.info("Starting provider fallback chain (input_characters=%s)", len(clean_text))
     
     # Try providers in order
     providers = [
@@ -489,8 +535,10 @@ async def analyze_news(
                 logger.info(f"✅ {provider_name} success in {processing_time:.0f}ms")
                 return response
                 
-        except Exception as e:
-            logger.warning(f"❌ {provider_name} failed: {e}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            _log_provider_failure(provider_name, error)
             continue
     
     # Fallback response when all providers fail

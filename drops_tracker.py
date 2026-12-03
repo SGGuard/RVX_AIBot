@@ -327,7 +327,10 @@ async def get_drops_by_chain(chain: str = "all") -> List[Dict]:
         return [drop for drop in nft_drops if drop.get("chain", "").lower() == chain.lower()]
         
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении дропов по цепи {chain}: {e}")
+        logger.error(
+            "Drops by chain lookup failed (%s)",
+            type(e).__name__,
+        )
         return []
 
 
@@ -371,7 +374,10 @@ async def get_token_info(token_id: str) -> Optional[Dict]:
             }
             
     except Exception as e:
-        logger.error(f"❌ Ошибка при получении информации о токене {token_id}: {e}")
+        logger.error(
+            "Token information lookup failed (%s)",
+            type(e).__name__,
+        )
         return None
 
 

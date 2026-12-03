@@ -153,3 +153,26 @@ def test_ollama_failure_falls_back_to_groq_without_network(monkeypatch):
 
     assert result == "Ответ от Groq"
     ollama_client.generate.assert_awaited_once()
+
+
+def test_ai_dialogue_does_not_log_prompt_or_provider_exception(monkeypatch, caplog):
+    import ai_dialogue as dialogue
+
+    ollama_client = type("FakeOllama", (), {})()
+    ollama_client.is_available = True
+    ollama_client.generate = AsyncMock(
+        side_effect=RuntimeError("GEMINI_API_KEY=provider-secret")
+    )
+
+    monkeypatch.setattr(dialogue, "OLLAMA_ENABLED", True)
+    monkeypatch.setattr(dialogue, "get_ollama_client", lambda: ollama_client)
+    monkeypatch.setattr(dialogue, "GROQ_API_KEY", "")
+    monkeypatch.setattr(dialogue, "MISTRAL_API_KEY", "")
+    monkeypatch.setattr(dialogue, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(dialogue, "update_metrics", lambda *args, **kwargs: None)
+
+    dialogue.get_ai_response_sync("private user prompt")
+
+    assert "private user prompt" not in caplog.text
+    assert "provider-secret" not in caplog.text
+    ollama_client.generate.assert_awaited_once()

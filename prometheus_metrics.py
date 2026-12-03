@@ -62,6 +62,49 @@ REQUEST_FALLBACK = Counter(
     ['endpoint', 'fallback_reason']
 )
 
+# HTTP-level metrics are separate from the existing endpoint/provider metrics.
+HTTP_REQUESTS = Counter(
+    'rvx_http_requests_total',
+    'Total HTTP requests by method, route and status code',
+    ['method', 'route', 'status_code']
+)
+
+HTTP_REQUEST_DURATION = Histogram(
+    'rvx_http_request_duration_seconds',
+    'HTTP request duration in seconds',
+    ['method', 'route'],
+)
+
+HTTP_RATE_LIMITED = Counter(
+    'rvx_http_rate_limited_total',
+    'HTTP requests rejected by rate limiting',
+    ['route'],
+)
+
+HTTP_SERVICE_UNAVAILABLE = Counter(
+    'rvx_http_service_unavailable_total',
+    'HTTP requests responded to with status 503',
+    ['route'],
+)
+
+HTTP_REDIS_ERRORS = Counter(
+    'rvx_http_redis_errors_total',
+    'HTTP requests rejected due to a Redis rate limiter outage',
+    ['route'],
+)
+
+HTTP_OPERATIONS = Counter(
+    'rvx_http_operations_total',
+    'HTTP operations by route and outcome',
+    ['route', 'outcome'],
+)
+
+HTTP_ERRORS = Counter(
+    'rvx_http_errors_total',
+    'HTTP errors by route and category',
+    ['route', 'error_category'],
+)
+
 # Response time metrics
 RESPONSE_TIME = Histogram(
     'rvx_response_time_ms',
@@ -101,6 +144,116 @@ PROVIDER_LATENCY = Histogram(
     'Provider response latency in ms',
     ['provider'],
     buckets=[50, 100, 200, 500, 1000, 2000, 5000]
+)
+
+AI_CALLS = Counter(
+    'rvx_ai_calls_total',
+    'AI provider calls by provider, operation and outcome',
+    ['provider', 'operation', 'outcome'],
+)
+
+AI_USAGE_TOKENS = Counter(
+    'rvx_ai_usage_tokens_total',
+    'Provider-reported AI tokens',
+    ['provider', 'operation', 'token_type'],
+)
+
+AI_USAGE_UNAVAILABLE = Counter(
+    'rvx_ai_usage_unavailable_total',
+    'AI calls whose provider usage metadata is unavailable',
+    ['provider', 'operation'],
+)
+
+AI_BUDGET_REJECTED = Counter(
+    'rvx_ai_budget_rejected_total',
+    'AI calls rejected before provider dispatch',
+    ['provider', 'reason'],
+)
+
+AI_FALLBACK = Counter(
+    'rvx_ai_fallback_total',
+    'AI fallback attempts',
+    ['from_provider', 'to_provider', 'reason'],
+)
+
+CACHE_OPERATION = Counter(
+    'rvx_ai_cache_operations_total',
+    'AI response cache operations',
+    ['operation', 'result'],
+)
+
+CACHE_LATENCY = Histogram(
+    'rvx_ai_cache_latency_seconds',
+    'AI response cache lookup and write latency',
+    ['operation'],
+    buckets=[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0],
+)
+
+DEDUPLICATION_OPERATION = Counter(
+    'rvx_ai_deduplication_operations_total',
+    'AI deduplication leader and waiter outcomes',
+    ['result'],
+)
+
+AI_CIRCUIT_TRANSITIONS = Counter(
+    'rvx_ai_circuit_transitions_total',
+    'AI provider circuit state transitions',
+    ['provider', 'from_state', 'to_state'],
+)
+
+AI_CIRCUIT_SKIPPED = Counter(
+    'rvx_ai_circuit_skipped_total',
+    'AI provider calls skipped because circuit is open',
+    ['provider'],
+)
+
+AI_CIRCUIT_PROBE = Counter(
+    'rvx_ai_circuit_probe_total',
+    'AI provider circuit probe outcomes',
+    ['provider', 'outcome'],
+)
+
+AI_CIRCUIT_STATE = Gauge(
+    'rvx_ai_circuit_state',
+    'AI provider circuit state (0 closed, 1 half-open, 2 open)',
+    ['provider'],
+)
+
+AI_PROVIDER_OUTCOME = Counter(
+    'rvx_ai_provider_outcome_total',
+    'Paid AI provider outcome by provider',
+    ['provider', 'outcome'],
+)
+
+AI_OPERATION_DURATION = Histogram(
+    'rvx_ai_operation_duration_seconds',
+    'Complete AI operation duration',
+    ['operation'],
+    buckets=[0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30],
+)
+
+AI_OPERATION_OUTCOME = Counter(
+    'rvx_ai_operation_outcome_total',
+    'AI operation outcomes',
+    ['operation', 'outcome'],
+)
+
+AI_PROVIDER_CALLS_AVOIDED = Counter(
+    'rvx_ai_provider_calls_avoided_total',
+    'Paid AI provider calls avoided by cache or deduplication',
+    ['operation', 'mechanism'],
+)
+
+AI_DEADLINE_EXPIRATION = Counter(
+    'rvx_ai_deadline_expiration_total',
+    'AI operations expired by global deadline',
+    ['operation'],
+)
+
+AI_LIMITER_REJECTION = Counter(
+    'rvx_ai_limiter_rejection_total',
+    'AI operations rejected by concurrency control',
+    ['operation'],
 )
 
 # Rate limiter metrics
@@ -144,6 +297,45 @@ UPTIME_SECONDS = Gauge(
 # ============================================================================
 # METRIC RECORDING FUNCTIONS
 # ============================================================================
+
+def record_http_request(
+    method: str,
+    route: str,
+    status_code: int,
+    duration_seconds: float,
+    error_category: Optional[str] = None,
+) -> None:
+    """Record one HTTP request without user-controlled metric labels."""
+    HTTP_REQUESTS.labels(
+        method=method,
+        route=route,
+        status_code=str(status_code),
+    ).inc()
+    HTTP_REQUEST_DURATION.labels(method=method, route=route).observe(
+        max(0.0, duration_seconds)
+    )
+
+    if status_code == 429:
+        HTTP_RATE_LIMITED.labels(route=route).inc()
+    if status_code == 503:
+        HTTP_SERVICE_UNAVAILABLE.labels(route=route).inc()
+    if error_category == "redis_outage":
+        HTTP_REDIS_ERRORS.labels(route=route).inc()
+    if error_category:
+        HTTP_ERRORS.labels(route=route, error_category=error_category).inc()
+
+    outcome = (
+        "success"
+        if 200 <= status_code < 400
+        and error_category not in {
+            "application_error",
+            "external_api_failure",
+            "redis_outage",
+        }
+        else "failure"
+    )
+    HTTP_OPERATIONS.labels(route=route, outcome=outcome).inc()
+
 
 def record_request(
     endpoint: str,
@@ -254,6 +446,157 @@ def record_provider_latency(provider: str, latency_ms: float) -> None:
         latency_ms: Latency in milliseconds
     """
     PROVIDER_LATENCY.labels(provider=provider).observe(latency_ms)
+
+
+def record_ai_usage(
+    provider: str,
+    operation: str,
+    outcome: str,
+    input_tokens: Optional[int] = None,
+    output_tokens: Optional[int] = None,
+    total_tokens: Optional[int] = None,
+    usage_available: bool = False,
+) -> None:
+    """Record provider-reported usage without prompts or personal data."""
+    provider = provider.lower()
+    operation = operation.lower()
+    AI_CALLS.labels(
+        provider=provider,
+        operation=operation,
+        outcome=outcome,
+    ).inc()
+    if usage_available:
+        if input_tokens is not None:
+            AI_USAGE_TOKENS.labels(
+                provider=provider,
+                operation=operation,
+                token_type="input",
+            ).inc(input_tokens)
+        if output_tokens is not None:
+            AI_USAGE_TOKENS.labels(
+                provider=provider,
+                operation=operation,
+                token_type="output",
+            ).inc(output_tokens)
+        if total_tokens is not None:
+            AI_USAGE_TOKENS.labels(
+                provider=provider,
+                operation=operation,
+                token_type="total",
+            ).inc(total_tokens)
+    else:
+        AI_USAGE_UNAVAILABLE.labels(provider=provider, operation=operation).inc()
+
+
+def record_ai_budget_rejected(provider: str, reason: str) -> None:
+    AI_BUDGET_REJECTED.labels(provider=provider, reason=reason).inc()
+
+
+_AI_FALLBACK_REASONS = frozenset({
+    "provider_unavailable",
+    "timeout",
+    "rate_limit",
+    "provider_error",
+    "circuit_open",
+    "budget_rejected",
+    "cancelled",
+    "deadline_exceeded",
+})
+
+
+def record_ai_fallback(
+    from_provider: str,
+    to_provider: str,
+    reason: str = "provider_error",
+) -> None:
+    if reason not in _AI_FALLBACK_REASONS:
+        reason = "provider_error"
+    AI_FALLBACK.labels(
+        from_provider=from_provider,
+        to_provider=to_provider,
+        reason=reason,
+    ).inc()
+
+
+def record_cache_operation(operation: str, result: str, latency_seconds: float) -> None:
+    CACHE_OPERATION.labels(operation=operation, result=result).inc()
+    CACHE_LATENCY.labels(operation=operation).observe(max(0.0, latency_seconds))
+
+
+def record_deduplication(result: str) -> None:
+    DEDUPLICATION_OPERATION.labels(result=result).inc()
+
+
+def record_ai_circuit_transition(
+    provider: str,
+    from_state: str,
+    to_state: str,
+) -> None:
+    AI_CIRCUIT_TRANSITIONS.labels(
+        provider=provider,
+        from_state=from_state,
+        to_state=to_state,
+    ).inc()
+    state_value = {
+        "closed": 0,
+        "half_open": 1,
+        "open": 2,
+    }.get(to_state, 0)
+    AI_CIRCUIT_STATE.labels(provider=provider).set(state_value)
+
+
+def record_ai_circuit_skipped(provider: str) -> None:
+    AI_CIRCUIT_SKIPPED.labels(provider=provider).inc()
+
+
+def record_ai_circuit_probe(provider: str, outcome: str) -> None:
+    AI_CIRCUIT_PROBE.labels(provider=provider, outcome=outcome).inc()
+
+
+def record_ai_provider_outcome(
+    provider: str,
+    outcome: str,
+    latency_seconds: float,
+) -> None:
+    provider = provider.lower()
+    AI_PROVIDER_OUTCOME.labels(
+        provider=provider,
+        outcome=outcome,
+    ).inc()
+    record_provider_latency(provider, latency_seconds * 1000)
+
+
+def record_ai_operation(
+    operation: str,
+    outcome: str,
+    duration_seconds: float,
+) -> None:
+    operation = operation.lower()
+    AI_OPERATION_OUTCOME.labels(
+        operation=operation,
+        outcome=outcome,
+    ).inc()
+    AI_OPERATION_DURATION.labels(operation=operation).observe(
+        max(0.0, duration_seconds)
+    )
+
+
+def record_ai_provider_calls_avoided(
+    operation: str,
+    mechanism: str,
+) -> None:
+    AI_PROVIDER_CALLS_AVOIDED.labels(
+        operation=operation.lower(),
+        mechanism=mechanism,
+    ).inc()
+
+
+def record_ai_deadline_expiration(operation: str) -> None:
+    AI_DEADLINE_EXPIRATION.labels(operation=operation.lower()).inc()
+
+
+def record_ai_limiter_rejection(operation: str) -> None:
+    AI_LIMITER_REJECTION.labels(operation=operation.lower()).inc()
 
 
 def set_rate_limiter_stats(tracked_ips: int, blocked_ips: int) -> None:

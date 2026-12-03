@@ -10,6 +10,7 @@ starlette>=1.3.1,<2.0
 uvicorn[standard]>=0.32.1,<0.33
 pydantic>=2.10.3,<3.0  # Major version bump could break models
 python-dotenv>=1.0.1,<2.0
+Pillow>=10.4.0,<13.0  # Bounded image decoding and format validation
 
 # Telegram Bot (with upper bounds)
 python-telegram-bot[job-queue]>=21.9,<22.0  # Major version bump could break API

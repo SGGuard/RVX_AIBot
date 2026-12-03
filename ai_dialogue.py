@@ -23,6 +23,32 @@ from collections import defaultdict
 from threading import Lock
 import asyncio
 
+from ai_usage_budget import (
+    AIUsageBudgetRejected,
+    AIUsageBudgetUnavailable,
+    UsageMetadata,
+    extract_usage_metadata,
+    get_ai_usage_budget,
+)
+from prometheus_metrics import record_ai_usage, record_ai_budget_rejected, record_ai_fallback
+from ai_circuit_breaker import (
+    CircuitState,
+    build_circuit_registry,
+    classify_provider_error,
+)
+from ai_request_deadline import (
+    AIDeadlineExpired,
+    AIRequestDeadline,
+    build_ai_operation_timeout,
+)
+from prometheus_metrics import (
+    record_ai_circuit_transition,
+    record_ai_circuit_skipped,
+    record_ai_circuit_probe,
+    record_ai_provider_outcome,
+    record_ai_deadline_expiration,
+)
+
 # 🎯 OLLAMA LOCAL LLM
 try:
     import sys
@@ -70,6 +96,8 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").replace("models/", 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 TIMEOUT = float(os.getenv("GEMINI_TIMEOUT", "15.0"))
+
+circuit_registry = build_circuit_registry()
 
 # ==================== ПАРАМЕТРЫ ИИ v0.31 ====================
 
@@ -216,7 +244,7 @@ def check_ai_rate_limit(user_id: int) -> Tuple[bool, int, str]:
             remaining_time = int(
                 AI_RATE_LIMIT_WINDOW - (now - ai_request_history[user_id][0])
             )
-            logger.warning(f"⚠️ Rate limit exceeded for user {user_id}")
+            logger.warning("AI rate limit exceeded")
             return (
                 False,
                 0,
@@ -228,7 +256,11 @@ def check_ai_rate_limit(user_id: int) -> Tuple[bool, int, str]:
         ai_request_history[user_id].append(now)
     remaining = AI_RATE_LIMIT_REQUESTS - len(ai_request_history[user_id])
     
-    logger.debug(f"✅ AI Rate limit OK: user={user_id}, used={len(ai_request_history[user_id])}/{AI_RATE_LIMIT_REQUESTS}")
+    logger.debug(
+        "AI rate limit check passed (used=%s, limit=%s)",
+        len(ai_request_history[user_id]),
+        AI_RATE_LIMIT_REQUESTS,
+    )
     
     return True, remaining, ""
 
@@ -1190,8 +1222,11 @@ def build_context_for_prompt(context_history: List[dict]) -> str:
                 context_lines.append(f"Пользователь: {content}")
             else:
                 context_lines.append(f"Помощник: {content}")
-        except Exception as e:
-            logger.debug(f"⚠️ Error processing message in context: {e}")
+        except Exception as error:
+            logger.debug(
+                "Error processing message context (%s)",
+                type(error).__name__,
+            )
             continue
     
     if context_lines:
@@ -1205,7 +1240,9 @@ def get_ai_response_sync(
     timeout: float = TIMEOUT,
     user_id: Optional[int] = None,  # ✅ НОВОЕ: для rate limiting
     message_context: dict = None,  # ✅ НОВОЕ v0.27: классификация сообщения (from analyze_message_context)
-    language: str = "ru"  # ✅ НОВОЕ v0.44: поддержка локализации (язык: "ru" или "uk")
+    language: str = "ru",  # ✅ НОВОЕ v0.44: поддержка локализации (язык: "ru" или "uk")
+    ai_budget=None,
+    deadline: Optional[AIRequestDeadline] = None,
 ) -> Optional[str]:
     """
     Получает ответ от ИИ с multi-provider fallback системой.
@@ -1286,12 +1323,14 @@ def get_ai_response_sync(
     
     context_history = context_history or []
     request_start_time = time.time()
+    if deadline is None:
+        deadline = AIRequestDeadline.start(build_ai_operation_timeout())
     
     # ✅ БЕЗОПАСНОСТЬ: Проверка rate limit перед запросом к AI
     if user_id is not None:
         is_allowed, remaining, limit_message = check_ai_rate_limit(user_id)
         if not is_allowed:
-            logger.warning(f"⛔ Rate limit exceeded for user {user_id}")
+            logger.warning("AI rate limit exceeded")
             return limit_message  # Возвращаем сообщение об ограничении
     
     # Формируем промпт - ИСПОЛЬЗУЕТ ПРАВИЛЬНЫЙ промпт с полным контекстом
@@ -1311,22 +1350,20 @@ def get_ai_response_sync(
     elif message_context and message_context.get("is_geopolitical"):
         system_prompt = build_geopolitical_analysis_prompt(language)
         ai_mode = "geopolitical"
-        logger.info(f"🌍 Using GEOPOLITICAL prompt for question type: {message_context.get('type')} (language: {language})")
-        logger.info(f"   Message context: {message_context}")
+        logger.info("Using geopolitical prompt (language=%s)", language)
         logger.debug(f"   Geopolitical prompt length: {len(system_prompt)} chars")
     elif message_context and message_context.get("needs_crypto_analysis") and message_context.get("type", "").startswith("crypto"):
         # Для крипто-новостей используем специальный промпт анализа
         system_prompt = build_crypto_news_analysis_prompt(language)
         ai_mode = "crypto_news"
-        logger.info(f"📊 Using CRYPTO NEWS ANALYSIS prompt for question type: {message_context.get('type')} (language: {language})")
-        logger.info(f"   Message context: {message_context}")
+        logger.info("Using crypto news analysis prompt (language=%s)", language)
         logger.debug(f"   Crypto prompt length: {len(system_prompt)} chars")
     else:
         system_prompt = build_dialogue_system_prompt(language)  # ✅ FIXED: Using correct full prompt instead of short version
         ai_mode = "dialogue"
         logger.info(f"💬 Using DIALOGUE prompt (language: {language})")
         if message_context:
-            logger.debug(f"   Message context: {message_context}")
+            logger.debug("Message context is available")
     
     # ✅ v0.31: Получаем параметры для текущего режима
     ai_params = get_ai_params(ai_mode)
@@ -1338,7 +1375,10 @@ def get_ai_response_sync(
     if context_history:
         logger.info(f"📝 Context received: {len(context_history)} messages")
         if context_str:
-            logger.debug(f"   History ({len(context_str)} chars): {context_str[:150]}...")
+            logger.debug(
+                "Conversation context prepared (characters=%s)",
+                len(context_str),
+            )
         else:
             logger.warning(f"⚠️ Context is EMPTY despite {len(context_history)} messages in list!")
     else:
@@ -1346,6 +1386,140 @@ def get_ai_response_sync(
     
     # Формируем полный промпт с контекстом диалога (RVX context уже в system_prompt)
     full_prompt = f"{system_prompt}\n\n{context_str}Пользователь: {user_message}"
+    budget = ai_budget if ai_budget is not None else get_ai_usage_budget()
+
+    def reserve_provider(provider: str, model: str, reserved_output: int):
+        if not budget.enabled:
+            return None
+        try:
+            return budget.reserve(
+                provider=provider,
+                operation="dialogue",
+                model=model,
+                reserved_output_tokens=reserved_output,
+            )
+        except AIUsageBudgetRejected as error:
+            record_ai_budget_rejected(provider, str(error))
+            logger.warning("AI budget rejected provider call (%s)", provider)
+            raise
+        except AIUsageBudgetUnavailable as error:
+            logger.warning(
+                "AI usage budget unavailable (%s)",
+                type(error.__cause__ or error).__name__,
+            )
+            raise
+
+    def reservation_allows_provider_call(reservation) -> bool:
+        """Only an active reservation may authorize a paid provider call."""
+        return reservation is None or (
+            reservation.allowed and reservation.active
+        )
+
+    def confirm_provider(
+        provider: str,
+        model: str,
+        reservation,
+        outcome: str,
+        usage: UsageMetadata,
+        reserved_output: int,
+    ) -> None:
+        if reservation is None:
+            record_ai_usage(provider, "dialogue", outcome)
+            return
+        accounting_outcome = outcome
+        try:
+            budget.confirm(
+                reservation,
+                outcome,
+                usage,
+                reserved_output_tokens=reserved_output,
+            )
+        except AIUsageBudgetUnavailable:
+            # Provider execution is known, but Redis confirmation is not.
+            # Do not report this as confirmed budget accounting.
+            accounting_outcome = "unknown"
+        record_ai_usage(
+            provider,
+            "dialogue",
+            accounting_outcome,
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.total_tokens,
+            usage.available,
+        )
+
+    def circuit_allow(provider: str) -> tuple[bool, bool]:
+        circuit = circuit_registry.for_provider(provider)
+        old_state = circuit.state
+        decision = circuit.allow_request()
+        if decision.state != old_state:
+            record_ai_circuit_transition(
+                provider,
+                old_state.value,
+                decision.state.value,
+            )
+        if not decision.allowed:
+            record_ai_circuit_skipped(provider)
+            logger.warning(
+                "AI provider skipped by circuit breaker (provider=%s state=%s)",
+                provider,
+                decision.state.value,
+            )
+        return decision.allowed, decision.probe
+
+    def circuit_record_success(provider: str, probe: bool) -> None:
+        circuit = circuit_registry.for_provider(provider)
+        old_state = circuit.state
+        circuit.record_success(probe=probe)
+        record_ai_circuit_probe(provider, "success") if probe else None
+        if old_state != circuit.state:
+            record_ai_circuit_transition(
+                provider,
+                old_state.value,
+                circuit.state.value,
+            )
+
+    def circuit_record_failure(
+        provider: str,
+        category: str,
+        probe: bool,
+    ) -> None:
+        circuit = circuit_registry.for_provider(provider)
+        old_state = circuit.state
+        opened = circuit.record_failure(category=category, probe=probe)
+        if probe:
+            record_ai_circuit_probe(provider, "failure")
+        if opened and old_state != circuit.state:
+            record_ai_circuit_transition(
+                provider,
+                old_state.value,
+                circuit.state.value,
+            )
+
+    def deadline_remaining_timeout(provider_timeout: float) -> Optional[float]:
+        try:
+            return deadline.remaining_timeout(provider_timeout)
+        except AIDeadlineExpired:
+            logger.warning("AI operation deadline expired before provider call")
+            record_ai_deadline_expiration("dialogue")
+            return None
+
+    pending_fallback: Optional[tuple[str, str]] = None
+
+    def set_pending_fallback(provider: str, reason: str) -> None:
+        allowed = {
+            "provider_unavailable", "timeout", "rate_limit", "provider_error",
+            "circuit_open", "budget_rejected", "cancelled", "deadline_exceeded",
+        }
+        nonlocal pending_fallback
+        pending_fallback = (provider, reason if reason in allowed else "provider_error")
+
+    def emit_pending_fallback(to_provider: str) -> None:
+        nonlocal pending_fallback
+        if pending_fallback is not None:
+            from_provider, reason = pending_fallback
+            record_ai_fallback(from_provider, to_provider, reason)
+            pending_fallback = None
     
     # ==================== ПОПЫТКА 0: OLLAMA (ПРИОРИТЕТ 1 - ЛОКАЛЬНАЯ!) ====================
     if OLLAMA_ENABLED:
@@ -1356,6 +1530,9 @@ def get_ai_response_sync(
             ollama_client = get_ollama_client()
             
             if ollama_client and ollama_client.is_available:
+                ollama_timeout = deadline_remaining_timeout(OLLAMA_TIMEOUT)
+                if ollama_timeout is None:
+                    return None
                 # Sync-функция выполняется в worker thread.
                 # asyncio.run создаёт и корректно закрывает event loop.
                 ai_response = asyncio.run(
@@ -1364,7 +1541,8 @@ def get_ai_response_sync(
                         system_prompt=system_prompt,
                         temperature=temperature,
                         max_tokens=max_tokens,
-                        stream=False
+                        stream=False,
+                        timeout=ollama_timeout,
                     )
                 )
                 
@@ -1387,14 +1565,20 @@ def get_ai_response_sync(
                 else:
                     logger.warning(f"⚠️  Ollama: пустой ответ")
                     update_metrics("ollama", False, provider_time)
+                    set_pending_fallback("ollama", "provider_error")
             else:
                 logger.warning(f"⚠️  Ollama клиент не инициализирован или недоступен")
                 update_metrics("ollama", False, 0)
+                set_pending_fallback("ollama", "provider_unavailable")
                     
-        except Exception as e:
+        except Exception as error:
             provider_time = time.time() - provider_start
-            logger.warning(f"❌ Ollama ошибка: {type(e).__name__}: {str(e)[:100]}")
+            logger.warning("Ollama provider failed (%s)", type(error).__name__)
             update_metrics("ollama", False, provider_time)
+            set_pending_fallback(
+                "ollama",
+                "timeout" if isinstance(error, (TimeoutError, httpx.TimeoutException)) else "provider_error",
+            )
     else:
         logger.debug("ℹ️  OLLAMA_ENABLED=false, пропускаем локальную LLM")
     
@@ -1402,65 +1586,99 @@ def get_ai_response_sync(
     if GROQ_API_KEY:
         provider_start = time.time()
         logger.info(f"🔄 Groq (облачная): Получаем ответ...")
-        try:
-            with httpx.Client(verify=True) as client:  # ✅ CRITICAL FIX #7: Explicit TLS verification
-                response = client.post(
-                    GROQ_API_URL,
-                    headers={
-                        "Authorization": f"Bearer {GROQ_API_KEY}",
-                        "Content-Type": "application/json"
-                    },
-                    json={
-                        "model": GROQ_MODEL,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": f"{context_str}Пользователь: {user_message}"}
-                        ],
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
-                        "top_p": top_p
-                    },
-                    timeout=timeout
-                )
-                
+        groq_allowed, groq_probe = circuit_allow("groq")
+        if groq_allowed:
+            groq_http_timeout = deadline_remaining_timeout(timeout)
+            if groq_http_timeout is None:
+                return None
+            groq_reservation = reserve_provider("groq", GROQ_MODEL, max_tokens)
+            if not reservation_allows_provider_call(groq_reservation):
+                return None
+            try:
+                emit_pending_fallback("groq")
+                with httpx.Client(verify=True) as client:  # ✅ CRITICAL FIX #7: Explicit TLS verification
+                    response = client.post(
+                                GROQ_API_URL,
+                                headers={
+                                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                                    "Content-Type": "application/json"
+                                },
+                                json={
+                                    "model": GROQ_MODEL,
+                                    "messages": [
+                                        {"role": "system", "content": system_prompt},
+                                        {"role": "user", "content": f"{context_str}Пользователь: {user_message}"}
+                                    ],
+                                    "temperature": temperature,
+                                    "max_tokens": max_tokens,
+                                    "top_p": top_p
+                                },
+                                timeout=groq_http_timeout
+                            )
                 provider_time = time.time() - provider_start
                 logger.debug(f"📊 Groq HTTP: {response.status_code} ({provider_time:.2f}s)")
-                
+
                 if response.status_code == 200:
-                    data = response.json()
-                    if data.get("choices") and len(data["choices"]) > 0:
-                        ai_response = data["choices"][0]["message"]["content"].strip()
-                        if ai_response:
-                            # ✅ Проверяем и удаляем галлюцинации
-                            ai_response = clean_hallucinations(ai_response)
-                            
-                            # ✅ v0.31: Динамическое обрезание ответа по лимиту режима
-                            ai_response = trim_response_to_limit(ai_response, ai_mode)
-                            
-                            # ✅ 🚨 ДОБАВЛЯЕМ ПРЕДУПРЕЖДЕНИЕ О СКАМАХ если нужно
-                            ai_response = add_scam_warning_if_needed(user_message, ai_response)
-                            
-                            update_metrics("groq", True, provider_time)
-                            logger.info(f"✅ Groq OK ({len(ai_response)} символов, {provider_time:.2f}s)")
-                            return ai_response
-                        else:
-                            logger.warning(f"⚠️  Groq: пустой ответ")
+                            data = response.json()
+                            ai_response = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                            if ai_response:
+                                ai_response = clean_hallucinations(ai_response)
+                                ai_response = trim_response_to_limit(ai_response, ai_mode)
+                                ai_response = add_scam_warning_if_needed(user_message, ai_response)
+                                update_metrics("groq", True, provider_time)
+                                record_ai_provider_outcome("groq", "success", provider_time)
+                                circuit_record_success("groq", groq_probe)
+                                confirm_provider("groq", GROQ_MODEL, groq_reservation, "success", extract_usage_metadata("groq", data), max_tokens)
+                                logger.info(f"✅ Groq OK ({len(ai_response)} символов, {provider_time:.2f}s)")
+                                return ai_response
                             update_metrics("groq", False, provider_time)
-                    else:
-                        logger.warning(f"⚠️  Groq: нет choices в ответе")
-                        update_metrics("groq", False, provider_time)
+                            record_ai_provider_outcome("groq", "error", provider_time)
+                            confirm_provider("groq", GROQ_MODEL, groq_reservation, "provider_error", UsageMetadata(), max_tokens)
+                            set_pending_fallback("groq", "provider_error")
                 else:
-                    logger.warning(f"⚠️  Groq HTTP {response.status_code}")
-                    update_metrics("groq", False, provider_time)
-                    
-        except httpx.TimeoutException:
-            provider_time = time.time() - provider_start
-            logger.warning(f"⏱️  Groq: Timeout ({provider_time:.2f}s)")
-            update_metrics("groq", False, provider_time, error_type="timeout")
-        except Exception as e:
-            provider_time = time.time() - provider_start
-            logger.warning(f"❌ Groq ошибка: {type(e).__name__}: {str(e)[:100]}")
-            update_metrics("groq", False, provider_time)
+                            category = classify_provider_error(status_code=response.status_code)
+                            circuit_record_failure("groq", category, groq_probe)
+                            logger.warning("Groq HTTP status (status=%s)", response.status_code)
+                            update_metrics("groq", False, provider_time)
+                            record_ai_provider_outcome(
+                                "groq",
+                                "rate_limit" if category == "rate_limit" else "error",
+                                provider_time,
+                            )
+                            confirm_provider("groq", GROQ_MODEL, groq_reservation, "provider_error", UsageMetadata(), max_tokens)
+                            set_pending_fallback("groq", "rate_limit" if category == "rate_limit" else "provider_error")
+            except httpx.TimeoutException as error:
+                provider_time = time.time() - provider_start
+                category = classify_provider_error(error=error)
+                circuit_record_failure("groq", category, groq_probe)
+                logger.warning("Groq timeout")
+                update_metrics("groq", False, provider_time, error_type="timeout")
+                record_ai_provider_outcome("groq", "timeout", provider_time)
+                confirm_provider("groq", GROQ_MODEL, groq_reservation, "timeout", UsageMetadata(), max_tokens)
+                set_pending_fallback("groq", "timeout")
+            except (httpx.ConnectError, httpx.NetworkError) as error:
+                provider_time = time.time() - provider_start
+                circuit_record_failure("groq", classify_provider_error(error=error), groq_probe)
+                logger.warning("Groq network error")
+                update_metrics("groq", False, provider_time)
+                record_ai_provider_outcome("groq", "error", provider_time)
+                confirm_provider("groq", GROQ_MODEL, groq_reservation, "provider_error", UsageMetadata(), max_tokens)
+                set_pending_fallback("groq", "provider_error")
+            except Exception as error:
+                provider_time = time.time() - provider_start
+                logger.warning("Groq provider failed (%s)", type(error).__name__)
+                update_metrics("groq", False, provider_time)
+                record_ai_provider_outcome("groq", "error", provider_time)
+                circuit_record_failure(
+                    "groq", classify_provider_error(error=error), groq_probe
+                )
+                confirm_provider(
+                    "groq", GROQ_MODEL, groq_reservation,
+                    "provider_error", UsageMetadata(), max_tokens
+                )
+                set_pending_fallback("groq", "provider_error")
+        else:
+            set_pending_fallback("groq", "circuit_open")
     else:
         logger.warning("⚠️  GROQ_API_KEY не установлен")
     
@@ -1468,62 +1686,97 @@ def get_ai_response_sync(
     if MISTRAL_API_KEY and MISTRAL_API_KEY != "ЗАМЕНИ_НА_КЛЮЧ_ИЗ_MISTRAL":
         provider_start = time.time()
         logger.info(f"🔄 Mistral: Получаем ответ (fallback 1)...")
-        try:
-            with httpx.Client(verify=True) as client:  # ✅ CRITICAL FIX #7: Explicit TLS verification
-                response = client.post(
-                    MISTRAL_API_URL,
-                    headers={
-                        "Authorization": f"Bearer {MISTRAL_API_KEY}",
-                        "Content-Type": "application/json"
-                    },
-                    json={
-                        "model": MISTRAL_MODEL,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": f"{context_str}Пользователь: {user_message}"}
-                        ],
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
-                        "top_p": top_p
-                    },
-                    timeout=timeout
-                )
-                
+        mistral_allowed, mistral_probe = circuit_allow("mistral")
+        if mistral_allowed:
+            mistral_http_timeout = deadline_remaining_timeout(timeout)
+            if mistral_http_timeout is None:
+                return None
+            mistral_reservation = reserve_provider("mistral", MISTRAL_MODEL, max_tokens)
+            if not reservation_allows_provider_call(mistral_reservation):
+                return None
+            try:
+                emit_pending_fallback("mistral")
+                with httpx.Client(verify=True) as client:
+                    response = client.post(
+                        MISTRAL_API_URL,
+                        headers={
+                            "Authorization": f"Bearer {MISTRAL_API_KEY}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model": MISTRAL_MODEL,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": f"{context_str}Пользователь: {user_message}"},
+                            ],
+                            "temperature": temperature,
+                            "max_tokens": max_tokens,
+                            "top_p": top_p,
+                        },
+                        timeout=mistral_http_timeout,
+                    )
                 provider_time = time.time() - provider_start
                 logger.debug(f"📊 Mistral HTTP: {response.status_code}")
-                
                 if response.status_code == 200:
                     data = response.json()
-                    if data.get("choices") and len(data["choices"]) > 0:
-                        ai_response = data["choices"][0]["message"]["content"].strip()
-                        if ai_response:
-                            # ✅ Проверяем и удаляем галлюцинации
-                            ai_response = clean_hallucinations(ai_response)
-                            
-                            # ✅ v0.31: Динамическое обрезание ответа по лимиту режима
-                            ai_response = trim_response_to_limit(ai_response, ai_mode)
-                            
-                            # ✅ 🚨 ДОБАВЛЯЕМ ПРЕДУПРЕЖДЕНИЕ О СКАМАХ если нужно
-                            ai_response = add_scam_warning_if_needed(user_message, ai_response)
-                            
-                            update_metrics("mistral", True, provider_time)
-                            logger.info(f"✅ Mistral OK ({len(ai_response)} символов, {provider_time:.2f}s)")
-                            return ai_response
-                        else:
-                            logger.warning(f"⚠️  Mistral: пустой ответ")
-                            update_metrics("mistral", False, provider_time)
-                else:
-                    logger.warning(f"⚠️  Mistral HTTP {response.status_code}")
+                    ai_response = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    if ai_response:
+                        ai_response = clean_hallucinations(ai_response)
+                        ai_response = trim_response_to_limit(ai_response, ai_mode)
+                        ai_response = add_scam_warning_if_needed(user_message, ai_response)
+                        update_metrics("mistral", True, provider_time)
+                        record_ai_provider_outcome("mistral", "success", provider_time)
+                        circuit_record_success("mistral", mistral_probe)
+                        confirm_provider("mistral", MISTRAL_MODEL, mistral_reservation, "success", extract_usage_metadata("mistral", data), max_tokens)
+                        logger.info(f"✅ Mistral OK ({len(ai_response)} символов, {provider_time:.2f}s)")
+                        return ai_response
                     update_metrics("mistral", False, provider_time)
-                    
-        except httpx.TimeoutException:
-            provider_time = time.time() - provider_start
-            logger.warning(f"⏱️  Mistral: Timeout")
-            update_metrics("mistral", False, provider_time, error_type="timeout")
-        except Exception as e:
-            provider_time = time.time() - provider_start
-            logger.warning(f"❌ Mistral ошибка: {type(e).__name__}: {str(e)[:100]}")
-            update_metrics("mistral", False, provider_time)
+                    record_ai_provider_outcome("mistral", "error", provider_time)
+                    confirm_provider("mistral", MISTRAL_MODEL, mistral_reservation, "provider_error", UsageMetadata(), max_tokens)
+                    set_pending_fallback("mistral", "provider_error")
+                else:
+                    category = classify_provider_error(status_code=response.status_code)
+                    circuit_record_failure("mistral", category, mistral_probe)
+                    logger.warning("Mistral HTTP status (status=%s)", response.status_code)
+                    update_metrics("mistral", False, provider_time)
+                    record_ai_provider_outcome(
+                        "mistral",
+                        "rate_limit" if category == "rate_limit" else "error",
+                        provider_time,
+                    )
+                    confirm_provider("mistral", MISTRAL_MODEL, mistral_reservation, "provider_error", UsageMetadata(), max_tokens)
+                    set_pending_fallback("mistral", "rate_limit" if category == "rate_limit" else "provider_error")
+            except httpx.TimeoutException as error:
+                provider_time = time.time() - provider_start
+                circuit_record_failure("mistral", classify_provider_error(error=error), mistral_probe)
+                logger.warning("Mistral timeout")
+                update_metrics("mistral", False, provider_time, error_type="timeout")
+                record_ai_provider_outcome("mistral", "timeout", provider_time)
+                confirm_provider("mistral", MISTRAL_MODEL, mistral_reservation, "timeout", UsageMetadata(), max_tokens)
+                set_pending_fallback("mistral", "timeout")
+            except (httpx.ConnectError, httpx.NetworkError) as error:
+                provider_time = time.time() - provider_start
+                circuit_record_failure("mistral", classify_provider_error(error=error), mistral_probe)
+                logger.warning("Mistral network error")
+                update_metrics("mistral", False, provider_time)
+                record_ai_provider_outcome("mistral", "error", provider_time)
+                confirm_provider("mistral", MISTRAL_MODEL, mistral_reservation, "provider_error", UsageMetadata(), max_tokens)
+                set_pending_fallback("mistral", "provider_error")
+            except Exception as error:
+                provider_time = time.time() - provider_start
+                logger.warning("Mistral provider failed (%s)", type(error).__name__)
+                update_metrics("mistral", False, provider_time)
+                record_ai_provider_outcome("mistral", "error", provider_time)
+                circuit_record_failure(
+                    "mistral", classify_provider_error(error=error), mistral_probe
+                )
+                confirm_provider(
+                    "mistral", MISTRAL_MODEL, mistral_reservation,
+                    "provider_error", UsageMetadata(), max_tokens
+                )
+                set_pending_fallback("mistral", "provider_error")
+        else:
+            set_pending_fallback("mistral", "circuit_open")
     else:
         logger.debug("⏭️  Mistral: Пропущен (ключ не установлен)")
     
@@ -1531,63 +1784,86 @@ def get_ai_response_sync(
     if GEMINI_API_KEY:
         provider_start = time.time()
         logger.info(f"🔄 Gemini: Получаем ответ (fallback 2)...")
-        try:
-            url = f"{GEMINI_API_BASE}/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-            
-            with httpx.Client(verify=True) as client:  # ✅ CRITICAL FIX #7: Explicit TLS verification
-                response = client.post(
-                    url,
-                    json={
-                        "contents": [{
-                            "parts": [{
-                                "text": full_prompt
-                            }]
-                        }],
-                        "generationConfig": {
-                            "temperature": temperature,
-                            "maxOutputTokens": int(max_tokens * 0.1),  # Gemini имеет более строгий лимит
-                            "topP": top_p
-                        }
-                    },
-                    timeout=timeout
-                )
-                
+        gemini_allowed, gemini_probe = circuit_allow("gemini")
+        if gemini_allowed:
+            gemini_http_timeout = deadline_remaining_timeout(timeout)
+            if gemini_http_timeout is None:
+                return None
+            gemini_reservation = reserve_provider("gemini", GEMINI_MODEL, max_tokens)
+            if not reservation_allows_provider_call(gemini_reservation):
+                return None
+            try:
+                emit_pending_fallback("gemini")
+                url = f"{GEMINI_API_BASE}/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+                with httpx.Client(verify=True) as client:
+                    response = client.post(
+                        url,
+                        json={
+                            "contents": [{"parts": [{"text": full_prompt}]}],
+                            "generationConfig": {
+                                "temperature": temperature,
+                                "maxOutputTokens": int(max_tokens * 0.1),
+                                "topP": top_p,
+                            },
+                        },
+                        timeout=gemini_http_timeout,
+                    )
                 provider_time = time.time() - provider_start
                 logger.debug(f"📊 Gemini HTTP: {response.status_code}")
-                
                 if response.status_code == 200:
                     data = response.json()
                     candidates = data.get("candidates", [])
-                    if candidates and candidates[0].get("content", {}).get("parts"):
-                        ai_response = candidates[0]["content"]["parts"][0].get("text", "").strip()
-                        if ai_response:
-                            # ✅ Проверяем и удаляем галлюцинации
-                            ai_response = clean_hallucinations(ai_response)
-                            
-                            # ✅ v0.31: Динамическое обрезание ответа по лимиту режима
-                            ai_response = trim_response_to_limit(ai_response, ai_mode)
-                            
-                            # ✅ 🚨 ДОБАВЛЯЕМ ПРЕДУПРЕЖДЕНИЕ О СКАМАХ если нужно
-                            ai_response = add_scam_warning_if_needed(user_message, ai_response)
-                            
-                            update_metrics("gemini", True, provider_time)
-                            logger.info(f"✅ Gemini OK ({len(ai_response)} символов, {provider_time:.2f}s)")
-                            return ai_response
-                        else:
-                            logger.warning(f"⚠️  Gemini: пустой ответ")
-                            update_metrics("gemini", False, provider_time)
-                else:
-                    logger.warning(f"⚠️  Gemini HTTP {response.status_code}")
+                    ai_response = candidates[0]["content"]["parts"][0].get("text", "").strip() if candidates and candidates[0].get("content", {}).get("parts") else ""
+                    if ai_response:
+                        ai_response = clean_hallucinations(ai_response)
+                        ai_response = trim_response_to_limit(ai_response, ai_mode)
+                        ai_response = add_scam_warning_if_needed(user_message, ai_response)
+                        update_metrics("gemini", True, provider_time)
+                        record_ai_provider_outcome("gemini", "success", provider_time)
+                        circuit_record_success("gemini", gemini_probe)
+                        confirm_provider("gemini", GEMINI_MODEL, gemini_reservation, "success", extract_usage_metadata("gemini", data), max_tokens)
+                        logger.info(f"✅ Gemini OK ({len(ai_response)} символов, {provider_time:.2f}s)")
+                        return ai_response
                     update_metrics("gemini", False, provider_time)
-                    
-        except httpx.TimeoutException:
-            provider_time = time.time() - provider_start
-            logger.warning(f"⏱️  Gemini: Timeout")
-            update_metrics("gemini", False, provider_time, error_type="timeout")
-        except Exception as e:
-            provider_time = time.time() - provider_start
-            logger.warning(f"❌ Gemini ошибка: {type(e).__name__}: {str(e)[:100]}")
-            update_metrics("gemini", False, provider_time)
+                    record_ai_provider_outcome("gemini", "error", provider_time)
+                    confirm_provider("gemini", GEMINI_MODEL, gemini_reservation, "provider_error", UsageMetadata(), max_tokens)
+                else:
+                    category = classify_provider_error(status_code=response.status_code)
+                    circuit_record_failure("gemini", category, gemini_probe)
+                    logger.warning("Gemini HTTP status (status=%s)", response.status_code)
+                    update_metrics("gemini", False, provider_time)
+                    record_ai_provider_outcome(
+                        "gemini",
+                        "rate_limit" if category == "rate_limit" else "error",
+                        provider_time,
+                    )
+                    confirm_provider("gemini", GEMINI_MODEL, gemini_reservation, "provider_error", UsageMetadata(), max_tokens)
+            except httpx.TimeoutException as error:
+                provider_time = time.time() - provider_start
+                circuit_record_failure("gemini", classify_provider_error(error=error), gemini_probe)
+                logger.warning("Gemini timeout")
+                update_metrics("gemini", False, provider_time, error_type="timeout")
+                record_ai_provider_outcome("gemini", "timeout", provider_time)
+                confirm_provider("gemini", GEMINI_MODEL, gemini_reservation, "timeout", UsageMetadata(), max_tokens)
+            except (httpx.ConnectError, httpx.NetworkError) as error:
+                provider_time = time.time() - provider_start
+                circuit_record_failure("gemini", classify_provider_error(error=error), gemini_probe)
+                logger.warning("Gemini network error")
+                update_metrics("gemini", False, provider_time)
+                record_ai_provider_outcome("gemini", "error", provider_time)
+                confirm_provider("gemini", GEMINI_MODEL, gemini_reservation, "provider_error", UsageMetadata(), max_tokens)
+            except Exception as error:
+                provider_time = time.time() - provider_start
+                logger.warning("Gemini provider failed (%s)", type(error).__name__)
+                update_metrics("gemini", False, provider_time)
+                record_ai_provider_outcome("gemini", "error", provider_time)
+                circuit_record_failure(
+                    "gemini", classify_provider_error(error=error), gemini_probe
+                )
+                confirm_provider(
+                    "gemini", GEMINI_MODEL, gemini_reservation,
+                    "provider_error", UsageMetadata(), max_tokens
+                )
     else:
         logger.debug("⏭️  Gemini: Пропущен (ключ не установлен)")
     

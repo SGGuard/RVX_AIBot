@@ -11,9 +11,15 @@ from typing import Optional, Dict, Any, Tuple
 from dotenv import load_dotenv
 import logging
 import asyncio
+from openai import APIError as OpenAIAPIError
+from openai import AsyncOpenAI
+from google import genai
+from google.genai.errors import APIError as GeminiAPIError
+from google.genai import types
 
 load_dotenv()
 logger = logging.getLogger("RVX_TEACHER")
+GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "30"))
 
 # Темы для обучения
 TEACHING_TOPICS = {
@@ -77,10 +83,10 @@ def _get_fallback_lesson(topic: str, difficulty_level: str) -> Optional[Dict[str
     try:
         from embedded_teacher import get_embedded_lesson
         embedded_topic = convert_topic_name_to_embedded(topic)
-        logger.info(f"📚 Fallback: загружаем {fallback_difficulty} встроенный урок")
+        logger.info("Loading embedded lesson fallback")
         embedded_lesson = get_embedded_lesson(embedded_topic, fallback_difficulty)
         if embedded_lesson:
-            logger.info(f"✅ Встроенный урок готов: {embedded_lesson.lesson_title}")
+            logger.info("Embedded lesson fallback ready")
             return {
                 "lesson_title": embedded_lesson.lesson_title,
                 "content": embedded_lesson.content,
@@ -91,9 +97,12 @@ def _get_fallback_lesson(topic: str, difficulty_level: str) -> Optional[Dict[str
                 "is_fallback": True  # Флаг что это встроенный, не от ИИ
             }
         else:
-            logger.warning(f"⚠️ Встроенный урок не найден для {embedded_topic}")
-    except Exception as e:
-        logger.warning(f"⚠️ Ошибка при загрузке встроенного урока: {e}")
+            logger.warning("Embedded lesson fallback not found")
+    except Exception as error:
+        logger.warning(
+            "Embedded lesson lookup failed (%s)",
+            type(error).__name__,
+        )
     
     # Если встроенный не сработал, вернём скучный fallback (редко)
     fallback_content = f"""
@@ -210,8 +219,8 @@ def extract_teaching_json(raw_text: str) -> Optional[dict]:
         if isinstance(data, dict):
             return data
         return None
-    except json.JSONDecodeError as e:
-        logger.debug(f"JSON parse error (попытка 1): {e}")
+    except json.JSONDecodeError as error:
+        logger.debug("Lesson JSON parse failed (%s)", type(error).__name__)
         
         # Пытаемся исправить с заменой кавычек
         cleaned = text_to_parse.replace("'", '"')
@@ -220,9 +229,8 @@ def extract_teaching_json(raw_text: str) -> Optional[dict]:
             if isinstance(data, dict):
                 return data
             return None
-        except json.JSONDecodeError as e2:
-            logger.warning(f"JSON parse error (попытка 2): {e2}")
-            logger.debug(f"Текст для парса: {text_to_parse[:200]}")
+        except json.JSONDecodeError as error:
+            logger.warning("Lesson JSON parse failed after cleanup")
             return None
 
 
@@ -372,7 +380,7 @@ async def teach_lesson(
         # ✅ СНАЧАЛА: Попытаемся использовать встроенного преподавателя (fast path)
         # Конвертируем имя темы в формат embedded_teacher
         embedded_topic = convert_topic_name_to_embedded(topic)
-        logger.info(f"📚 Попытка загрузить встроенный урок: {topic} → {embedded_topic} ({difficulty_level})")
+        logger.info("Checking embedded lesson before provider fallback")
         try:
             from embedded_teacher import get_embedded_lesson, get_difficulties_for_topic
             
@@ -381,7 +389,7 @@ async def teach_lesson(
             if difficulty_level in available_difficulties:
                 embedded_lesson = get_embedded_lesson(embedded_topic, difficulty_level)
                 if embedded_lesson:
-                    logger.info(f"✅ Встроенный урок найден: {embedded_lesson.lesson_title}")
+                    logger.info("Embedded lesson found")
                     return {
                         "lesson_title": embedded_lesson.lesson_title,
                         "content": embedded_lesson.content,
@@ -392,9 +400,12 @@ async def teach_lesson(
                         "processing_time_ms": 1.0
                     }
             else:
-                logger.info(f"⚠️ Встроенный урок не имеет уровня '{difficulty_level}' (доступны: {available_difficulties}), используем API")
-        except Exception as e:
-            logger.warning(f"⚠️ embedded_teacher ошибка: {e}, используем API fallback")
+                logger.info("Embedded lesson level unavailable; using provider fallback")
+        except Exception as error:
+            logger.warning(
+                "Embedded teacher failed (%s); using provider fallback",
+                type(error).__name__,
+            )
         
         # ✅ v0.37.10: НОВАЯ АРХИТЕКТУРА - 4 ИИ напрямую, БЕЗ API
         # Попытаемся 4 ИИ в порядке приоритета: Groq → Mistral → DeepSeek → Gemini
@@ -404,21 +415,21 @@ async def teach_lesson(
         logger.info(f"🚀 Попытка 1: Groq...")
         groq_result = await teach_lesson_via_groq(topic, difficulty_level)
         if groq_result and groq_result.get("lesson_title"):
-            logger.info(f"✅ Groq создал урок!")
+            logger.info("Groq teaching response validated")
             return groq_result
         
         # Mistral (fallback 1)
         logger.info(f"🟣 Попытка 2: Mistral...")
         mistral_result = await teach_lesson_via_mistral(topic, difficulty_level)
         if mistral_result and mistral_result.get("lesson_title"):
-            logger.info(f"✅ Mistral создал урок!")
+            logger.info("Mistral teaching response validated")
             return mistral_result
         
         # DeepSeek (fallback 2)
         logger.info(f"🔵 Попытка 3: DeepSeek...")
         deepseek_result = await teach_lesson_via_deepseek(topic, difficulty_level)
         if deepseek_result and deepseek_result.get("lesson_title"):
-            logger.info(f"✅ DeepSeek создал урок!")
+            logger.info("DeepSeek teaching response validated")
             return deepseek_result
         
         # Gemini (fallback 3)
@@ -432,9 +443,10 @@ async def teach_lesson(
         logger.warning(f"⚠️ Все 4 ИИ не сработали, используем встроенный урок")
         return _get_fallback_lesson(topic, difficulty_level)
         
-    except Exception as e:
-        logger.error(f"❌ Критическая ошибка в teach_lesson: {e}", exc_info=True)
-        return _get_fallback_lesson(topic, difficulty_level)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        logger.error("Teaching workflow failed (%s)", type(error).__name__)
         return _get_fallback_lesson(topic, difficulty_level)
 
 
@@ -454,8 +466,6 @@ async def teach_lesson_via_gemini_direct(
     - Более надежно (2 процесса вместо 3)
     """
     try:
-        from google import genai
-        
         gemini_api_key = os.getenv("GEMINI_API_KEY")
         gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
         
@@ -490,13 +500,37 @@ async def teach_lesson_via_gemini_direct(
 - Добавь практические примеры
 - Сделай контент интересным и полезным"""
 
-        logger.info(f"🤖 Вызываю Gemini напрямую для {topic} ({difficulty_level})")
-        
-        client = genai.Client(api_key=gemini_api_key)
-        response = client.models.generate_content(
-            model=gemini_model,
-            contents=prompt
+        logger.info("Calling Gemini teaching provider")
+        client = genai.Client(
+            api_key=gemini_api_key,
+            http_options=types.HttpOptions(
+                timeout=GEMINI_TIMEOUT * 1000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
+        try:
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=gemini_model,
+                    contents=prompt,
+                ),
+                timeout=GEMINI_TIMEOUT,
+            )
+        finally:
+            try:
+                await client.aio.aclose()
+            except Exception as error:
+                logger.warning(
+                    "Gemini async client close failed (%s)",
+                    type(error).__name__,
+                )
+            try:
+                client.close()
+            except Exception as error:
+                logger.warning(
+                    "Gemini client close failed (%s)",
+                    type(error).__name__,
+                )
         
         if not response.text:
             logger.warning("❌ Gemini вернул пустой ответ")
@@ -509,20 +543,24 @@ async def teach_lesson_via_gemini_direct(
             # Валидируем структуру
             required_fields = ["lesson_title", "content", "key_points", "real_world_example", "practice_question", "next_topics"]
             if all(field in lesson_data for field in required_fields):
-                logger.info(f"✅ Gemini создал урок: {lesson_data.get('lesson_title')}")
+                logger.info("Gemini teaching response validated")
                 lesson_data["is_gemini_direct"] = True
                 return lesson_data
             else:
                 logger.warning(f"⚠️ Неполная структура от Gemini: {list(lesson_data.keys())}")
                 return _get_fallback_lesson(topic, difficulty_level)
                 
-        except json.JSONDecodeError as e:
-            logger.error(f"❌ Не смог распарсить JSON от Gemini: {e}")
-            logger.debug(f"Ответ Gemini: {response.text[:200]}")
+        except json.JSONDecodeError as error:
+            logger.warning("Gemini returned invalid lesson JSON")
             return _get_fallback_lesson(topic, difficulty_level)
             
-    except Exception as e:
-        logger.error(f"❌ Ошибка при вызове Gemini напрямую: {e}", exc_info=True)
+    except asyncio.CancelledError:
+        raise
+    except (GeminiAPIError, httpx.HTTPError, asyncio.TimeoutError) as error:
+        logger.warning(
+            "Gemini teaching provider failed (%s)",
+            type(error).__name__,
+        )
         return _get_fallback_lesson(topic, difficulty_level)
 
 
@@ -532,8 +570,6 @@ async def teach_lesson_via_groq(
 ) -> Optional[Dict[str, Any]]:
     """✅ v0.37.10: Вызывает Groq напрямую (самый быстрый ИИ)"""
     try:
-        from groq import Groq
-        
         groq_api_key = os.getenv("GROQ_API_KEY")
         groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
         
@@ -559,16 +595,22 @@ async def teach_lesson_via_groq(
   "next_topics": ["Тема 1", "Тема 2"]
 }}"""
 
-        logger.info(f"🚀 Вызываю Groq для {topic} ({difficulty_level})")
-        
-        client = Groq(api_key=groq_api_key)
-        response = client.chat.completions.create(
-            model=groq_model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,
-            max_tokens=1500,
-            timeout=15.0
-        )
+        logger.info("Calling Groq teaching provider")
+        async with AsyncOpenAI(
+            api_key=groq_api_key,
+            base_url="https://api.groq.com/openai/v1",
+            timeout=15.0,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=groq_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3,
+                    max_tokens=1500,
+                ),
+                timeout=15.0,
+            )
         
         if not response.choices or not response.choices[0].message.content:
             logger.warning("❌ Groq вернул пустой ответ")
@@ -579,15 +621,20 @@ async def teach_lesson_via_groq(
             lesson_data = json.loads(text)
             required_fields = ["lesson_title", "content", "key_points", "real_world_example", "practice_question", "next_topics"]
             if all(field in lesson_data for field in required_fields):
-                logger.info(f"✅ Groq создал урок: {lesson_data.get('lesson_title')}")
+                logger.info("Groq teaching response validated")
                 lesson_data["ai_provider"] = "groq"
                 return lesson_data
         except json.JSONDecodeError:
-            logger.warning(f"⚠️ Groq вернул невалидный JSON")
+            logger.warning("Groq returned invalid lesson JSON")
             return None
             
-    except Exception as e:
-        logger.warning(f"⚠️ Groq ошибка: {type(e).__name__}")
+    except asyncio.CancelledError:
+        raise
+    except (OpenAIAPIError, httpx.HTTPError, asyncio.TimeoutError) as error:
+        logger.warning(
+            "Groq teaching provider failed (%s)",
+            type(error).__name__,
+        )
         return None
 
 
@@ -597,8 +644,6 @@ async def teach_lesson_via_mistral(
 ) -> Optional[Dict[str, Any]]:
     """✅ v0.37.10: Вызывает Mistral напрямую (fallback 1)"""
     try:
-        from mistralai import Mistral
-        
         mistral_api_key = os.getenv("MISTRAL_API_KEY")
         mistral_model = os.getenv("MISTRAL_MODEL", "mistral-large")
         
@@ -624,14 +669,21 @@ async def teach_lesson_via_mistral(
   "next_topics": ["Тема 1", "Тема 2"]
 }}"""
 
-        logger.info(f"🟣 Вызываю Mistral для {topic} ({difficulty_level})")
-        
-        client = Mistral(api_key=mistral_api_key)
-        response = await asyncio.to_thread(
-            client.chat.complete,
-            model=mistral_model,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        logger.info("Calling Mistral teaching provider")
+        async with AsyncOpenAI(
+            api_key=mistral_api_key,
+            base_url="https://api.mistral.ai/v1",
+            timeout=15.0,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=mistral_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    timeout=15.0,
+                ),
+                timeout=15.0,
+            )
         
         if not response.choices or not response.choices[0].message.content:
             logger.warning("❌ Mistral вернул пустой ответ")
@@ -642,15 +694,17 @@ async def teach_lesson_via_mistral(
             lesson_data = json.loads(text)
             required_fields = ["lesson_title", "content", "key_points", "real_world_example", "practice_question", "next_topics"]
             if all(field in lesson_data for field in required_fields):
-                logger.info(f"✅ Mistral создал урок: {lesson_data.get('lesson_title')}")
+                logger.info("Mistral teaching response validated")
                 lesson_data["ai_provider"] = "mistral"
                 return lesson_data
         except json.JSONDecodeError:
-            logger.warning(f"⚠️ Mistral вернул невалидный JSON")
+            logger.warning("Mistral returned invalid lesson JSON")
             return None
             
-    except Exception as e:
-        logger.warning(f"⚠️ Mistral ошибка: {type(e).__name__}")
+    except asyncio.CancelledError:
+        raise
+    except (OpenAIAPIError, httpx.HTTPError, asyncio.TimeoutError) as error:
+        logger.warning("Mistral teaching provider failed (%s)", type(error).__name__)
         return None
 
 
@@ -660,8 +714,6 @@ async def teach_lesson_via_deepseek(
 ) -> Optional[Dict[str, Any]]:
     """✅ v0.37.10: Вызывает DeepSeek напрямую (fallback 2)"""
     try:
-        import openai
-        
         deepseek_api_key = os.getenv("DEEPSEEK_API_KEY")
         deepseek_model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
         
@@ -687,19 +739,22 @@ async def teach_lesson_via_deepseek(
   "next_topics": ["Тема 1", "Тема 2"]
 }}"""
 
-        logger.info(f"🔵 Вызываю DeepSeek для {topic} ({difficulty_level})")
-        
-        client = openai.AsyncOpenAI(
+        logger.info("Calling DeepSeek teaching provider")
+        async with AsyncOpenAI(
             api_key=deepseek_api_key,
-            base_url="https://api.deepseek.com"
-        )
-        response = await client.chat.completions.create(
-            model=deepseek_model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,
-            max_tokens=1500,
-            timeout=15
-        )
+            base_url="https://api.deepseek.com",
+            timeout=15.0,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=deepseek_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.3,
+                    max_tokens=1500,
+                ),
+                timeout=15.0,
+            )
         
         if not response.choices or not response.choices[0].message.content:
             logger.warning("❌ DeepSeek вернул пустой ответ")
@@ -710,15 +765,17 @@ async def teach_lesson_via_deepseek(
             lesson_data = json.loads(text)
             required_fields = ["lesson_title", "content", "key_points", "real_world_example", "practice_question", "next_topics"]
             if all(field in lesson_data for field in required_fields):
-                logger.info(f"✅ DeepSeek создал урок: {lesson_data.get('lesson_title')}")
+                logger.info("DeepSeek teaching response validated")
                 lesson_data["ai_provider"] = "deepseek"
                 return lesson_data
         except json.JSONDecodeError:
-            logger.warning(f"⚠️ DeepSeek вернул невалидный JSON")
+            logger.warning("DeepSeek returned invalid lesson JSON")
             return None
             
-    except Exception as e:
-        logger.warning(f"⚠️ DeepSeek ошибка: {type(e).__name__}")
+    except asyncio.CancelledError:
+        raise
+    except (OpenAIAPIError, httpx.HTTPError, asyncio.TimeoutError) as error:
+        logger.warning("DeepSeek teaching provider failed (%s)", type(error).__name__)
         return None
 
 

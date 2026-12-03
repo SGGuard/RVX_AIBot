@@ -1,0 +1,17 @@
+--- a/README.md@b436f85e291f5fa92c523292150dd1584d5546f6
++++ b/README.md
+@@ -5,6 +5,14 @@
+ It combines AI-assisted news explanations with learning features, helping users move from unfamiliar crypto terminology to clearer, more structured understanding.
+ 
+ > **Project status:** Active development. The repository contains application code, tests, and deployment configurations. Public service availability and production usage are not guaranteed by this README.
++
++## RVX-010 technical acceptance
++
++RVX-010 was technically accepted with conditions (**ACCEPT WITH CONDITIONS**) on the verified commit [`b436f85e291f`](https://github.com/SGGuard/RVX_AIBot/commit/b436f85e291f5fa92c523292150dd1584d5546f6).
++
++This acceptance is limited to the checks recorded for that commit. It does **not** establish production readiness, does not certify all external AI integrations or Docker runtime behavior, and does not authorize production deployment or merging [PR #27](https://github.com/SGGuard/RVX_AIBot/pull/27).
++
++Known limitations remain documented in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). The detailed verification scope and test results are in [RVX-010_VALIDATION.md](RVX-010_VALIDATION.md).
+ 
+ ## Why RVX exists
+ 
