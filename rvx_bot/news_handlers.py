@@ -14,6 +14,7 @@ from .news import (
     NEWS_INPUT_LIMIT, TEMPORARY_FAILURES, DirectAnswer, GeminiNewsExplainer, MarketImpact, NewsImage, NewsUnavailable,
 )
 from .news_urls import select_public_links, split_message_links
+from .numeric_checks import check_changes, format_checks
 
 logger = logging.getLogger("rvx_bot")
 ALBUM_WINDOW_SECONDS = 1
@@ -121,6 +122,7 @@ async def explain_news(
     if len(text) > NEWS_INPUT_LIMIT:
         await message.reply_text(copy.invalid_length.format(limit=NEWS_INPUT_LIMIT))
         return
+    calculation = format_checks(check_changes(text), language)
     candidates = [link for _, links in inputs for link in links]
     links = await select_public_links(candidates)
     notes = []
@@ -149,7 +151,10 @@ async def explain_news(
             failure = copy.unavailable
         if links.urls or links.unreachable:
             notes.append(copy.links_unavailable.format(count=len(links.urls) + links.unreachable))
-        await message.reply_text("\n\n".join([failure, *notes]))
+        response = [failure, *notes]
+        if calculation:
+            response.append(calculation)
+        await message.reply_text("\n\n".join(response))
         return
     unavailable = links.unreachable + len(links.urls) - len(result.sources)
     if unavailable:
@@ -169,6 +174,8 @@ async def explain_news(
         )
         sections = (explanation.happened, explanation.matters, explanation.unknown, markets)
         paragraphs = [f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)]
+    if calculation:
+        paragraphs.append(calculation)
     if missing_image:
         notes.append(copy.image_skipped)
     if result.sources:

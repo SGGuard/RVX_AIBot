@@ -952,6 +952,89 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             NEWS_COPY["ru"].links_unavailable.format(count=1), NEWS_COPY["ru"].links_send_text,
         )))
 
+    async def test_numeric_checks_reach_the_user_independently_of_the_gemini_reply(self):
+        cases = {
+            "Токен X: $0,80 → $1,00, заявлено +35%.": (
+                "ru", "Проверка расчёта\n$0,80 → $1,00: +25%. В сообщении заявлено: +35%.",
+            ),
+            "Безробіття знизилось з 12% до 9%.": (
+                "uk", "Перевірка розрахунку\n12% → 9%: −3 в.п. (−300 б.п.); −25% від початкового значення.",
+            ),
+            "Rate: 2.5% → 2.75% (+25 bps).": (
+                "en", "Calculation check\n2.5% → 2.75%: +0.25 pp (+25 bp); +10% relative to the original value.",
+            ),
+            "USD 80 → EUR 100, claimed +35%.": ("en", None),
+            "ВВП США: +4,3% в годовом пересчёте против +2,2%; оценка прироста прибыли снижена на $5,2 млрд до $200,9 млрд.": (
+                "ru", None,
+            ),
+            "ЕЦБ: 2,75%, 2,90%, 3,15%.": ("ru", None),
+            "BTC: 60% предложения в убытке.": ("ru", None),
+            "Algorand опубликовал статью о Q-Day.": ("ru", None),
+        }
+        calls = []
+
+        def gemini(request):
+            body = json.loads(request.content)
+            text = body["contents"][0]["parts"][0]["text"]
+            calls.append(text)
+            prompt = body["systemInstruction"]["parts"][0]["text"]
+            for clause in (
+                "annualized quarterly GDP rate",
+                "is not the level of profits",
+                "levels distinct from each other and from the size of a rate move",
+                "not a share of investors",
+                "a specific asset, a sector, or the broad market",
+                "Q-Day and Algorand",
+                "when positive, longs pay shorts; when negative, shorts pay longs",
+                "its sign alone does not always determine the sign of the rate",
+            ):
+                self.assertIn(clause, prompt)
+            return gemini_response("Сообщение источника: +35%", "Контекст", "Детали")
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                for chat_id, (message, (locale, _)) in enumerate(cases.items(), start=100):
+                    await self.message(application, message, user_id=chat_id, locale=locale)
+            finally:
+                await application.stop()
+
+        self.assertCountEqual(calls, list(cases))
+        replies = {reply["chat_id"]: reply for reply in request.replies}
+        for chat_id, (message, (locale, calculation)) in enumerate(cases.items(), start=100):
+            with self.subTest(message=message):
+                reply = replies[chat_id]
+                self.assertIn("Сообщение источника: +35%", reply["text"])
+                self.assertIn(NEWS_COPY[locale].headings[3], reply["text"])
+                self.assertEqual(reply["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "book:save")
+                if calculation:
+                    self.assertTrue(reply["text"].endswith(calculation))
+                else:
+                    for heading in ("Проверка расчёта", "Перевірка розрахунку", "Calculation check"):
+                        self.assertNotIn(heading, reply["text"])
+
+    async def test_numeric_check_survives_provider_failure_without_an_extra_call(self):
+        calls = []
+
+        def gemini(request):
+            calls.append(request)
+            return httpx.Response(429)
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                await self.message(application, "Токен X: $0,80 → $1,00, заявлено +35%.")
+            finally:
+                await application.stop()
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn(NEWS_COPY["ru"].rate_limited, request.replies[-1]["text"])
+        self.assertIn("+25%. В сообщении заявлено: +35%.", request.replies[-1]["text"])
+
     async def test_financial_and_general_message_formats_use_one_gemini_request_each(self):
         cases = {
             "NASA Voyager": (
