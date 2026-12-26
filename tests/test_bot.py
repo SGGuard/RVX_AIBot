@@ -954,7 +954,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_numeric_checks_reach_the_user_independently_of_the_gemini_reply(self):
         cases = {
-            "Токен X: $0,80 → $1,00, заявлено +35%.": (
+            "цена токена за сутки выросла на 35% с $0,80 до $1,00": (
                 "ru", "Проверка расчёта\n$0,80 → $1,00: +25%. В сообщении заявлено: +35%.",
             ),
             "Безробіття знизилось з 12% до 9%.": (

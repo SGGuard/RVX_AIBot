@@ -27,12 +27,19 @@ _CLAIM = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_END = re.compile(r"[\s.!?)»]*")
-_CHANGE_WORD = re.compile(
-    r"\b(?:ris(?:e|es|ing)|rose|fall\w*|fell|grew|drop\w*|increas\w*|decreas\w*|"
-    r"chang\w*|mov\w*|climb\w*|"
-    r"вырос\w*|выраст\w*|возрос\w*|повыс\w*|упа[лв]\w*|сниз\w*|"
-    r"увелич\w*|сократ\w*|измен\w*|"
-    r"зрос\w*|підвищ\w*|зниз\w*|зменш\w*|скорот\w*|впал\w*|зміни\w*)\b",
+_INCREASE = (
+    r"ris(?:e|es|ing)|rose|grew|increas\w*|climb\w*|"
+    r"вырос\w*|выраст\w*|возрос\w*|повыс\w*|увелич\w*|зрос\w*|підвищ\w*"
+)
+_DECREASE = (
+    r"fall\w*|fell|drop\w*|decreas\w*|"
+    r"упа[лв]\w*|сниз\w*|сократ\w*|зниз\w*|зменш\w*|скорот\w*|впал\w*"
+)
+_MOVE = r"chang\w*|mov\w*|измен\w*|зміни\w*"
+_CHANGE_WORD = re.compile(rf"\b(?:{_INCREASE}|{_DECREASE}|{_MOVE})\b", re.IGNORECASE)
+_LEADING_CLAIM = re.compile(
+    rf"\b(?:(?P<rise>{_INCREASE})|(?P<fall>{_DECREASE})|(?:{_MOVE}))\s+(?:by|на)\s+"
+    rf"(?P<quote>(?P<number>{_NUMBER})\s*(?P<unit>%))\s*$",
     re.IGNORECASE,
 )
 _AMBIGUOUS_PREFIX = re.compile(
@@ -87,10 +94,14 @@ def _value(raw: str) -> tuple[Decimal, str] | None:
 
 def _conflicting_claim(
     claim: re.Match[str] | None, relative: Decimal | None, points: Decimal | None,
+    implied_sign: str = "",
 ) -> str | None:
     if claim is None:
         return None
     raw, unit, quote = claim.group("number", "unit", "quote")
+    if implied_sign and not raw.startswith(("+", "-", "−")):
+        raw = implied_sign + raw
+        quote = implied_sign + quote
     claimed = _decimal(raw)
     if claimed is None:
         return None
@@ -116,15 +127,24 @@ def check_changes(text: str) -> tuple[ChangeCheck, ...]:
     checks = []
     for statement in re.split(r"[\r\n]+|(?<=[.!?])\s+", text):
         pair = _PAIR.search(statement)
-        if pair is None or (not pair["start"] and pair["connector"] not in {"→", "->"}):
+        if pair is None:
+            continue
+        is_arrow = pair["connector"] in {"→", "->"}
+        if not is_arrow and not pair["start"]:
             continue
         prefix, suffix = statement[:pair.start()], statement[pair.end():].strip()
+        leading = None if is_arrow else _LEADING_CLAIM.search(prefix)
+        if leading is not None:
+            # Exempt only the claim immediately attached to this from–to pair.
+            prefix = prefix[:leading.start("quote")]
         if _AMBIGUOUS_PREFIX.search(prefix) or len(set(_PERIOD.findall(prefix.casefold()))) > 1:
             continue
         claim = _CLAIM.fullmatch(suffix)
+        if leading is not None and claim is not None:
+            continue
         if claim is None and _CLAUSE_END.fullmatch(suffix) is None:
             continue
-        if pair["connector"] not in {"→", "->"} and claim is None and not _CHANGE_WORD.search(prefix):
+        if not is_arrow and claim is None and not _CHANGE_WORD.search(prefix):
             # A from–to range without a change cue need not describe a change.
             continue
         old, new = _value(pair["old"]), _value(pair["new"])
@@ -137,7 +157,10 @@ def check_changes(text: str) -> tuple[ChangeCheck, ...]:
             points = delta if old[1] == "%" else None
             if relative is None and points is None:
                 continue
-            conflict = _conflicting_claim(claim, relative, points)
+            implied_sign = ""
+            if leading is not None:
+                implied_sign = "+" if leading["rise"] else "−" if leading["fall"] else ""
+            conflict = _conflicting_claim(leading or claim, relative, points, implied_sign)
         check = ChangeCheck(" ".join(pair["old"].split()), " ".join(pair["new"].split()), relative, points, conflict)
         if check not in checks:
             checks.append(check)
