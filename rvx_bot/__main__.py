@@ -9,6 +9,7 @@ from telegram.ext import (
 
 from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
+from .calculator_handlers import CALCULATOR_PATTERN, calculator_callback, receive_calculator_input
 from .chat_updates import ChatUpdateProcessor
 from .config import ConfigurationError, Settings
 from .handlers import (
@@ -25,6 +26,11 @@ logger = logging.getLogger("rvx_bot")
 
 async def log_update_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.error("Telegram handler failed (%s)", type(context.error).__name__)
+
+
+async def receive_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await receive_calculator_input(update, context):
+        await receive_news(update, context)
 
 
 async def register_commands(application: Application) -> None:
@@ -89,13 +95,14 @@ def build_application(settings: Settings) -> Application:
     ))
     application.add_handler(CallbackQueryHandler(bookmarks_callback, pattern=r"^menu:bookmarks$"))
     application.add_handler(CallbackQueryHandler(bookmarks_callback, pattern=BOOKMARK_PATTERN))
+    application.add_handler(CallbackQueryHandler(calculator_callback, pattern=CALCULATOR_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE
         & ~filters.COMMAND
         & (filters.TEXT | filters.CAPTION | filters.PHOTO | filters.Document.IMAGE),
-        receive_news,
+        receive_message,
     ))
     application.add_error_handler(log_update_error)
     return application

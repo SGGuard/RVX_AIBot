@@ -118,7 +118,7 @@ COPY = {
 
 ROADMAP_GROUPS = (
     ("lessons", "courses", "quests", "resources"),
-    ("calculator", "airdrops", "activities"),
+    ("airdrops", "activities"),
     ("profile", "stats", "leaderboard", "history"),
 )
 ROADMAP_SECTIONS = frozenset(section for group in ROADMAP_GROUPS for section in group)
@@ -148,6 +148,124 @@ SECTION_LABELS = {
         "calculator": "Calculator", "airdrops": "Airdrops",
         "activities": "Activities", "history": "History",
     },
+}
+
+
+@dataclass(frozen=True)
+class CalculatorCopy:
+    choose: str
+    operations: dict[str, str]
+    fields: dict[str, str]
+    invalid: str
+    review: str
+    add: str
+    calculate: str
+    cancel: str
+    cancelled: str
+    again: str
+    results: dict[str, str]
+
+
+CALCULATOR_COPY = {
+    "ru": CalculatorCopy(
+        choose="Выбери, что посчитать. Цены указывай в одной валюте, без её символа.",
+        operations={
+            "change": "Изменение цены в процентах",
+            "spot": "Прибыль/убыток по спотовой сделке",
+            "average": "Средняя цена покупки",
+        },
+        fields={
+            "initial": "Введи начальную цену больше нуля. Например, 0,80.",
+            "final": "Введи конечную цену. Ноль допустим.",
+            "buy": "Введи цену покупки одной монеты, больше нуля.",
+            "sell": "Введи цену продажи одной монеты. Ноль допустим.",
+            "quantity": "Введи количество монет, больше нуля.",
+            "buy_fee": "Введи комиссию покупки в процентах, от 0 до 100. Например, 0,1 для 0,1%.",
+            "sell_fee": "Введи комиссию продажи в процентах, от 0 до 100. Например, 0,1 для 0,1%.",
+        },
+        invalid="Введи одно число без валюты или знака %. Подойдёт точка или запятая, до 12 цифр по обе стороны.",
+        review="Добавлено покупок: {count} из {limit}. Можно рассчитать среднюю цену.",
+        add="Добавить покупку", calculate="Рассчитать", cancel="Отмена",
+        cancelled="Расчёт отменён.", again="Рассчитать ещё",
+        results={
+            "change": "Абсолютное изменение: {amount}\nИзменение в процентах: {percent}%",
+            "spot": (
+                "Затраты на покупку с комиссией: {cost}\nСумма продажи после комиссии: {proceeds}\n"
+                "Всего комиссий: {fees}\nЧистая прибыль/убыток: {pnl}\n"
+                "Доходность от полных затрат: {roi}%\n\nКомиссии считаются в той же валюте, что и цены."
+            ),
+            "average": (
+                "Сумма покупок: {total}\nВсего монет: {quantity}\n"
+                "Средневзвешенная цена: {price}\n\nКомиссии не учтены."
+            ),
+        },
+    ),
+    "uk": CalculatorCopy(
+        choose="Вибери, що порахувати. Вказуй ціни в одній валюті, без її символу.",
+        operations={
+            "change": "Зміна ціни у відсотках",
+            "spot": "Прибуток/збиток спотової угоди",
+            "average": "Середня ціна купівлі",
+        },
+        fields={
+            "initial": "Введи початкову ціну, більшу за нуль. Наприклад, 0,80.",
+            "final": "Введи кінцеву ціну. Нуль дозволено.",
+            "buy": "Введи ціну купівлі однієї монети, більшу за нуль.",
+            "sell": "Введи ціну продажу однієї монети. Нуль дозволено.",
+            "quantity": "Введи кількість монет, більшу за нуль.",
+            "buy_fee": "Введи комісію купівлі у відсотках, від 0 до 100. Наприклад, 0,1 для 0,1%.",
+            "sell_fee": "Введи комісію продажу у відсотках, від 0 до 100. Наприклад, 0,1 для 0,1%.",
+        },
+        invalid="Введи одне число без валюти чи знака %. Підійде крапка або кома, до 12 цифр з обох боків.",
+        review="Додано покупок: {count} із {limit}. Можна розрахувати середню ціну.",
+        add="Додати купівлю", calculate="Розрахувати", cancel="Скасувати",
+        cancelled="Розрахунок скасовано.", again="Розрахувати ще",
+        results={
+            "change": "Абсолютна зміна: {amount}\nЗміна у відсотках: {percent}%",
+            "spot": (
+                "Витрати на купівлю з комісією: {cost}\nСума продажу після комісії: {proceeds}\n"
+                "Разом комісій: {fees}\nЧистий прибуток/збиток: {pnl}\n"
+                "Дохідність від повних витрат: {roi}%\n\nКомісії розраховано в тій самій валюті, що й ціни."
+            ),
+            "average": (
+                "Сума покупок: {total}\nУсього монет: {quantity}\n"
+                "Середньозважена ціна: {price}\n\nКомісії не враховано."
+            ),
+        },
+    ),
+    "en": CalculatorCopy(
+        choose="Choose a calculation. Enter all prices in the same currency, without its symbol.",
+        operations={
+            "change": "Percentage price change",
+            "spot": "Spot trade profit or loss",
+            "average": "Average purchase price",
+        },
+        fields={
+            "initial": "Enter an initial price greater than zero. For example, 0.80.",
+            "final": "Enter the final price. Zero is allowed.",
+            "buy": "Enter the purchase price per coin, greater than zero.",
+            "sell": "Enter the sale price per coin. Zero is allowed.",
+            "quantity": "Enter the number of coins, greater than zero.",
+            "buy_fee": "Enter the purchase fee as a percent from 0 to 100. For example, 0.1 for 0.1%.",
+            "sell_fee": "Enter the sale fee as a percent from 0 to 100. For example, 0.1 for 0.1%.",
+        },
+        invalid="Enter one number without a currency symbol or %. Use a dot or comma and up to 12 digits on each side.",
+        review="Purchases added: {count} of {limit}. You can calculate the average price now.",
+        add="Add purchase", calculate="Calculate", cancel="Cancel",
+        cancelled="Calculation cancelled.", again="Calculate again",
+        results={
+            "change": "Absolute change: {amount}\nPercentage change: {percent}%",
+            "spot": (
+                "Purchase cost including fee: {cost}\nSale proceeds after fee: {proceeds}\n"
+                "Total fees: {fees}\nNet profit or loss: {pnl}\n"
+                "Return on total purchase cost: {roi}%\n\nFees are calculated in the same currency as the prices."
+            ),
+            "average": (
+                "Total purchase cost: {total}\nTotal coins: {quantity}\n"
+                "Weighted average price: {price}\n\nFees are excluded."
+            ),
+        },
+    ),
 }
 
 
