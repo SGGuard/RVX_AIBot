@@ -337,9 +337,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await application.start()
             try:
                 await self.message(application, "а" * (NEWS_INPUT_LIMIT + 1))
-                await self.message(application, "https://example.invalid")
+                await self.message(application, "https://example.invalid/?token=placeholder")
                 await self.message(application, "Читать", entities=[{
-                    "type": "text_link", "offset": 0, "length": 6, "url": "https://example.invalid",
+                    "type": "text_link", "offset": 0, "length": 6, "url": "http://127.0.0.1/",
                 }])
                 article = "а" * NEWS_INPUT_LIMIT
                 await self.message(application, article)
@@ -354,8 +354,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual([item["text"] for item in request.replies[:3]], [
             NEWS_COPY["ru"].invalid_length.format(limit=2000),
-            NEWS_COPY["ru"].links,
-            NEWS_COPY["ru"].links,
+            "\n\n".join((NEWS_COPY["ru"].links_rejected.format(count=1), NEWS_COPY["ru"].links_send_text)),
+            "\n\n".join((NEWS_COPY["ru"].links_rejected.format(count=1), NEWS_COPY["ru"].links_send_text)),
         ])
         self.assertEqual(request.replies[-1]["text"], (
             "Что произошло\nСобытие\n\nПочему это важно\nКонтекст\n\nЧего пока не знаем\nДетали"
@@ -386,10 +386,78 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         await application.stop()
                 self.assertEqual(calls, [GEMINI_URL])
-                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["uk"].unavailable)
+                self.assertEqual(
+                    request.replies[-1]["text"],
+                    NEWS_COPY["uk"].rate_limited if failure == "429" else NEWS_COPY["uk"].unavailable,
+                )
                 self.assertNotIn("reply_markup", request.replies[-1])
                 self.assertEqual(application.user_data[42]["news_inbox"].pending, 0)
                 self.assertEqual(application.bot_data["news_pending"], 0)
+
+    async def test_link_menu_output_lists_only_verified_sources_and_disables_previews(self):
+        first = "https://www.iana.org/help/example-domains"
+        second = "https://www.iana.org/help/not-found"
+        third = "https://example.org/extra"
+        requests = []
+
+        def gemini(request):
+            requests.append(json.loads(request.content))
+            body = gemini_response("one", "two", "three").json()
+            body["candidates"][0]["urlContextMetadata"] = {"urlMetadata": [
+                {"retrievedUrl": first, "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS"},
+                {"retrievedUrl": second, "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_ERROR"},
+                {"retrievedUrl": "https://example.net/invented", "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS"},
+            ]}
+            return httpx.Response(200, json=body)
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            with patch("rvx_bot.news_urls._host_verdict", return_value="public") as dns:
+                try:
+                    await self.message(application, f"📰 Новость {first} {second} {third}")
+                finally:
+                    await application.stop()
+                self.assertEqual(dns.await_count, 2)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["tools"], [{"url_context": {}}])
+        self.assertEqual(requests[0]["contents"][0]["parts"], [
+            {"text": "📰 Новость"}, {"text": f"Allowed public URLs:\n{first}\n{second}"},
+        ])
+        reply = request.replies[-1]
+        self.assertEqual(reply["link_preview_options"], {"is_disabled": True})
+        self.assertIn(f"{NEWS_COPY['ru'].read_sources}\n{first}", reply["text"])
+        self.assertIn(NEWS_COPY["ru"].links_unavailable.format(count=1), reply["text"])
+        self.assertIn(NEWS_COPY["ru"].links_limit, reply["text"])
+        for unverified in (second, third, "https://example.net/invented"):
+            self.assertNotIn(unverified, reply["text"])
+
+    async def test_unread_link_only_prompts_for_text_without_another_request(self):
+        source = "https://www.iana.org/help/not-found"
+        requests = []
+
+        def gemini(request):
+            requests.append(json.loads(request.content))
+            body = gemini_response("unverified", "unverified", "unverified").json()
+            body["candidates"][0]["urlContextMetadata"] = {"urlMetadata": [{
+                "retrievedUrl": source, "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_ERROR",
+            }]}
+            return httpx.Response(200, json=body)
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            with patch("rvx_bot.news_urls._host_verdict", return_value="public"):
+                try:
+                    await self.message(application, source)
+                finally:
+                    await application.stop()
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(request.replies[-1]["text"], "\n\n".join((
+            NEWS_COPY["ru"].links_unavailable.format(count=1), NEWS_COPY["ru"].links_send_text,
+        )))
 
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
         languages = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}
@@ -429,7 +497,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     try:
                         await self.callback(application, f"language:{code}")
                         await self.forward(application, text="Private quote", kind="user")
-                        await self.forward(application, text="English news https://example.invalid")
+                        await self.forward(application, text="English news https://example.invalid/?token=placeholder")
                     finally:
                         await application.stop()
 
@@ -438,7 +506,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(calls[1]["contents"][0]["parts"], [{"text": "English news"}])
                 self.assertIn(f"entirely in {language}", calls[1]["systemInstruction"]["parts"][0]["text"])
                 self.assertIn("simple words for a beginner", calls[0]["systemInstruction"]["parts"][0]["text"])
-                self.assertEqual(request.replies[-1]["text"].splitlines()[::3], list(NEWS_COPY[code].headings))
+                self.assertEqual(request.replies[-1]["text"].splitlines()[::3], [
+                    *NEWS_COPY[code].headings, NEWS_COPY[code].links_rejected.format(count=1),
+                ])
 
     async def test_forwarded_photo_and_album_send_one_multimodal_request(self):
         for kind in ("photo", "direct_photo", "photo_only", "album", "oversized_photo"):

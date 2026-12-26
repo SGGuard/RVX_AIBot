@@ -22,8 +22,8 @@ COPY = {
     "ru": Copy(
         welcome=(
             "Привет! Рад знакомству 👋\n\n"
-            "Пришли текст, фото или пересланный пост, и я объясню его простыми словами. "
-            "Для разбора отправляю текст и фото в Google Gemini.\n\n"
+            "Пришли текст, фото, публичную ссылку или пересланный пост. "
+            "Я объясню его простыми словами с помощью Google Gemini.\n\n"
             "Язык можно изменить в настройках. Список команд — /help."
         ),
         start_description="Показать приветствие",
@@ -39,8 +39,8 @@ COPY = {
     "uk": Copy(
         welcome=(
             "Привіт! Радий знайомству 👋\n\n"
-            "Надішли текст, фото або пересланий допис, і я поясню його простими словами. "
-            "Для розбору надсилаю текст і фото до Google Gemini.\n\n"
+            "Надішли текст, фото, публічне посилання або пересланий допис. "
+            "Я поясню його простими словами за допомогою Google Gemini.\n\n"
             "Мову можна змінити в налаштуваннях. Список команд — /help."
         ),
         start_description="Показати привітання",
@@ -56,8 +56,8 @@ COPY = {
     "en": Copy(
         welcome=(
             "Hi! Nice to meet you 👋\n\n"
-            "Send a text, photo, or forwarded post and I’ll explain it in plain language. "
-            "The post’s text and images are sent to Google Gemini for analysis.\n\n"
+            "Send a text, photo, public link, or forwarded post. "
+            "I’ll explain it in plain language using Google Gemini.\n\n"
             "Change your language in Settings. See /help for commands."
         ),
         start_description="Show the welcome message",
@@ -120,7 +120,12 @@ def language_from_telegram(code: str | None) -> str:
 class NewsCopy:
     automatic: str
     invalid_length: str
-    links: str
+    links_rejected: str
+    links_unavailable: str
+    links_limit: str
+    links_send_text: str
+    read_sources: str
+    rate_limited: str
     busy: str
     unavailable: str
     no_readable_source: str
@@ -130,9 +135,14 @@ class NewsCopy:
 
 NEWS_COPY = {
     "ru": NewsCopy(
-        "Просто пришли текст, фото или пересланный пост. Разбор начнётся автоматически.",
+        "Пришли текст, фото, публичную ссылку или пересланный пост. Разбор начнётся автоматически.",
         "Пришли непустой текст до {limit} символов.",
-        "Пришли сам текст новости без ссылок.",
+        "Ссылки, отклонённые проверкой безопасности: {count}.",
+        "Ссылки, которые не удалось прочитать: {count}.",
+        "Проверяю не больше 2 ссылок за сообщение.",
+        "Вставь текст новости в чат, и я его разберу.",
+        "Прочитанные источники",
+        "Достигнут лимит запросов. Попробуй чуть позже.",
         "Очередь разбора заполнена. Пришли это сообщение ещё раз чуть позже.",
         "Сейчас не удалось разобрать сообщение. Пришли его ещё раз чуть позже.",
         "Не удалось прочитать текст или фото. Пришли текст новости или обычное фото.",
@@ -140,9 +150,14 @@ NEWS_COPY = {
         ("Что произошло", "Почему это важно", "Чего пока не знаем"),
     ),
     "uk": NewsCopy(
-        "Просто надішли текст, фото або пересланий допис. Розбір почнеться автоматично.",
+        "Надішли текст, фото, публічне посилання або пересланий допис. Розбір почнеться автоматично.",
         "Надішли непорожній текст до {limit} символів.",
-        "Надішли сам текст новини без посилань.",
+        "Посилання, відхилені перевіркою безпеки: {count}.",
+        "Посилання, які не вдалося прочитати: {count}.",
+        "Перевіряю не більше 2 посилань за повідомлення.",
+        "Встав текст новини в чат, і я його розберу.",
+        "Прочитані джерела",
+        "Досягнуто ліміту запитів. Спробуй трохи пізніше.",
         "Черга розбору заповнена. Надішли це повідомлення ще раз трохи пізніше.",
         "Зараз не вдалося розібрати повідомлення. Надішли його ще раз трохи пізніше.",
         "Не вдалося прочитати текст чи фото. Надішли текст новини або звичайне фото.",
@@ -150,9 +165,14 @@ NEWS_COPY = {
         ("Що сталося", "Чому це важливо", "Чого поки не знаємо"),
     ),
     "en": NewsCopy(
-        "Just send a text, photo or forwarded post. The explanation starts automatically.",
+        "Send text, a photo, a public link or a forwarded post. The explanation starts automatically.",
         "Send some text, up to {limit} characters.",
-        "Send the article text without links.",
+        "Links rejected by safety checks: {count}.",
+        "Links that could not be read: {count}.",
+        "I check up to 2 links per message.",
+        "Paste the article text into the chat and I’ll explain it.",
+        "Sources read",
+        "The request limit was reached. Try again in a moment.",
         "The explanation queue is full. Send this message again in a moment.",
         "I couldn’t explain that message right now. Send it again in a moment.",
         "I couldn’t read any text or photo. Send the article text or a regular photo.",

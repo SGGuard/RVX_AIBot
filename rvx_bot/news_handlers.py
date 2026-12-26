@@ -1,21 +1,18 @@
 import asyncio
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 
-from telegram import Document, Message, PhotoSize, Update
-from telegram.constants import MessageEntityType
+from telegram import Document, LinkPreviewOptions, Message, PhotoSize, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from .handlers import user_language
 from .locales import NEWS_COPY, NewsCopy
 from .news import NEWS_INPUT_LIMIT, GeminiNewsExplainer, NewsImage, NewsUnavailable
+from .news_urls import select_public_links, split_message_links
 
 logger = logging.getLogger("rvx_bot")
-URL_PATTERN = re.compile(r"https?://|www\.", re.IGNORECASE)
-FORWARD_URL_PATTERN = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 ALBUM_WINDOW_SECONDS = 1
 ALBUM_DEDUP_SECONDS = 30
 IMAGE_LIMIT_BYTES = 2 * 1024 * 1024
@@ -116,38 +113,54 @@ async def explain_news(
     messages: list[Message], language: str, copy: NewsCopy, explainer: GeminiNewsExplainer
 ) -> None:
     message = messages[0]
-    if message.text and not message.forward_origin and (
-        URL_PATTERN.search(message.text) or any(
-            entity.type in {MessageEntityType.URL, MessageEntityType.TEXT_LINK}
-            for entity in message.entities
-        )
-    ):
-        await message.reply_text(copy.links)
-        return
-    text = "\n\n".join(dict.fromkeys(filter(None, (
-        FORWARD_URL_PATTERN.sub("", item.text or item.caption or "").strip()
-        for item in messages
-    ))))
+    inputs = [split_message_links(item) for item in messages]
+    text = "\n\n".join(dict.fromkeys(part for part, _ in inputs if part))
     if len(text) > NEWS_INPUT_LIMIT:
         await message.reply_text(copy.invalid_length.format(limit=NEWS_INPUT_LIMIT))
         return
+    candidates = [link for _, links in inputs for link in links]
+    links = await select_public_links(candidates)
+    notes = []
+    if links.rejected:
+        notes.append(copy.links_rejected.format(count=links.rejected))
+    if links.excess:
+        notes.append(copy.links_limit)
     images, missing_image = await message_images(messages)
-    if not text and not images:
-        await message.reply_text(copy.no_readable_source)
+    if not text and not images and not links.urls:
+        if links.unreachable:
+            notes.append(copy.links_unavailable.format(count=links.unreachable))
+        await message.reply_text("\n\n".join([
+            *notes, copy.links_send_text if candidates else copy.no_readable_source,
+        ]))
         return
     try:
-        explanation = await explainer.explain(text, PROVIDER_LANGUAGE[language], images)
+        result = await explainer.explain(text, PROVIDER_LANGUAGE[language], images, links.urls)
     except NewsUnavailable as error:
         logger.warning("Gemini news explanation unavailable (%s).", error)
-        await message.reply_text(copy.unavailable)
+        failure = copy.rate_limited if str(error) in {"http_429", "rate_limit"} else copy.unavailable
+        if links.urls or links.unreachable:
+            notes.append(copy.links_unavailable.format(count=len(links.urls) + links.unreachable))
+        await message.reply_text("\n\n".join([failure, *notes]))
+        return
+    unavailable = links.unreachable + len(links.urls) - len(result.sources)
+    if unavailable:
+        notes.append(copy.links_unavailable.format(count=unavailable))
+    explanation = result.explanation
+    if explanation is None:
+        await message.reply_text("\n\n".join([*notes, copy.links_send_text]))
         return
     sections = (explanation.happened, explanation.matters, explanation.unknown)
-    reply = "\n\n".join(
+    paragraphs = [
         f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)
-    )
+    ]
     if missing_image:
-        reply += f"\n\n{copy.image_skipped}"
-    await message.reply_text(reply)
+        notes.append(copy.image_skipped)
+    if result.sources:
+        paragraphs.append("\n".join((copy.read_sources, *result.sources)))
+    await message.reply_text(
+        "\n\n".join([*paragraphs, *notes]),
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
 
 
 async def message_images(messages: list[Message]) -> tuple[tuple[NewsImage, ...], bool]:
