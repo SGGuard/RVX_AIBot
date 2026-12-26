@@ -21,6 +21,8 @@ from .lesson_store import LessonStore
 from .locales import COPY, DEFAULT_LANGUAGE
 from .news import GeminiNewsExplainer
 from .news_handlers import acknowledge_old_news_button, receive_news
+from .practice_handlers import PRACTICE_PATTERN, practice_callback
+from .practice_store import PracticeStore
 from .profile_handlers import profile_callback
 from .welcome_photo import WelcomePhoto
 
@@ -53,6 +55,8 @@ def build_application(settings: Settings) -> Application:
     bookmarks.initialize()
     lessons = LessonStore(settings.language_db)
     lessons.initialize()
+    practice = PracticeStore(settings.language_db)
+    practice.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
@@ -79,6 +83,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["language_store"] = store
     application.bot_data["bookmark_store"] = bookmarks
     application.bot_data["lesson_store"] = lessons
+    application.bot_data["practice_store"] = practice
     application.bot_data["welcome_photo"] = WelcomePhoto(
         WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
     )
@@ -98,6 +103,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(bookmarks_callback, pattern=BOOKMARK_PATTERN))
     application.add_handler(CallbackQueryHandler(calculator_callback, pattern=CALCULATOR_PATTERN))
     application.add_handler(CallbackQueryHandler(lessons_callback, pattern=LESSON_PATTERN))
+    application.add_handler(CallbackQueryHandler(practice_callback, pattern=PRACTICE_PATTERN))
     application.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^menu:profile$"))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
