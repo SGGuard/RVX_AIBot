@@ -34,15 +34,17 @@ class WelcomePhoto:
             return file_id or None
         return None
 
-    async def remember(self, bot_id: int, file_id: str | None, *, replacing: str | None = None) -> None:
+    async def remember(self, bot_id: int, file_id: str | None, *, replacing: str | None = None) -> bool:
         async with self._write_lock:
             if replacing is not None and self.file_id(bot_id) != replacing:
-                return
+                return False
             self._record = {"bot_id": bot_id, "digest": self._digest, "file_id": file_id}
             try:
                 await asyncio.to_thread(self._write, self._record)
             except OSError as error:
                 logger.warning("Telegram welcome photo cache write failed (%s).", type(error).__name__)
+                return False
+            return True
 
     def _write(self, record: dict) -> None:
         temporary = None

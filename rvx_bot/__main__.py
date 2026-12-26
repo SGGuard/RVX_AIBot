@@ -11,7 +11,9 @@ from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
 from .chat_updates import ChatUpdateProcessor
 from .config import ConfigurationError, Settings
-from .handlers import WELCOME_IMAGE, help_command, language_callback, menu_callback, settings_command, start
+from .handlers import (
+    WELCOME_IMAGE, help_command, language_callback, menu_callback, preload_welcome, settings_command, start,
+)
 from .language_store import LanguageStore
 from .locales import COPY, DEFAULT_LANGUAGE
 from .news import GeminiNewsExplainer
@@ -76,6 +78,12 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("settings", settings_command, filters.ChatType.PRIVATE))
+    if settings.welcome_preload_chat_id is not None:
+        owner = settings.welcome_preload_chat_id
+        application.add_handler(CommandHandler(
+            "preload_welcome", preload_welcome,
+            filters.ChatType.PRIVATE & filters.Chat(chat_id=owner) & filters.User(user_id=owner),
+        ))
     application.add_handler(CallbackQueryHandler(
         language_callback, pattern=r"^language:(?:open|ru|uk|en)$"
     ))

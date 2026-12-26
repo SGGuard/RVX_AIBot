@@ -16,6 +16,7 @@ from .welcome_photo import WelcomePhoto
 WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
 WELCOME_PHOTO_TIMEOUT = 1.0
 WELCOME_UPLOAD_COOLDOWN = 30
+WELCOME_PRELOAD_TIMEOUT = 30
 logger = logging.getLogger("rvx_bot")
 
 
@@ -173,6 +174,56 @@ async def send_welcome_photo(
             "Telegram start photo mode=%s outcome=%s duration_ms=%d",
             "cached" if file_id else "upload", outcome, elapsed * 1000,
         )
+
+
+async def preload_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if message is None:
+        return
+    cache = context.bot_data["welcome_photo"]
+    bot_id = context.bot.id
+    file_id = cache.file_id(bot_id)
+    if file_id is not None:
+        if await cache.remember(bot_id, file_id, replacing=file_id):
+            logger.info("Telegram welcome preload outcome=already_cached")
+            await message.reply_text("Фото уже сохранено. Можно проверить /start.")
+        else:
+            await message.reply_text("Не удалось подтвердить сохранение фото. Повтори /preload_welcome.")
+        return
+    if not cache.image or cache.uploading:
+        await message.reply_text(
+            "Загрузка фото уже идёт. Повтори команду чуть позже." if cache.uploading
+            else "Файл приветствия недоступен.",
+        )
+        return
+
+    cache.uploading = True
+    started = time.monotonic()
+    try:
+        sent = await asyncio.wait_for(
+            message.reply_photo(
+                InputFile(cache.image, filename="welcome.png"), write_timeout=WELCOME_PRELOAD_TIMEOUT,
+            ),
+            timeout=WELCOME_PRELOAD_TIMEOUT,
+        )
+        saved = bool(sent.photo) and await cache.remember(bot_id, sent.photo[-1].file_id)
+        logger.info(
+            "Telegram welcome preload outcome=%s duration_ms=%d",
+            "stored" if saved else "write_failed", (time.monotonic() - started) * 1000,
+        )
+    except (NetworkError, asyncio.TimeoutError) as error:
+        logger.warning(
+            "Telegram welcome preload outcome=%s duration_ms=%d",
+            type(error).__name__, (time.monotonic() - started) * 1000,
+        )
+        await message.reply_text("Telegram не принял фото. Можно повторить /preload_welcome.")
+        return
+    finally:
+        cache.uploading = False
+    await message.reply_text(
+        "Фото сохранено. Можно проверить /start." if saved
+        else "Не удалось сохранить фото на диск. Повтори /preload_welcome.",
+    )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
