@@ -59,7 +59,10 @@ def main_keyboard(language: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(copy.guide_button, callback_data="menu:guide"),
             InlineKeyboardButton(copy.roadmap_button, callback_data="menu:roadmap"),
         ],
-        [InlineKeyboardButton(f"🧮 {SECTION_LABELS[language]['calculator']}", callback_data="menu:calculator")],
+        [
+            InlineKeyboardButton(f"🧮 {SECTION_LABELS[language]['calculator']}", callback_data="menu:calculator"),
+            InlineKeyboardButton(f"📚 {SECTION_LABELS[language]['lessons']}", callback_data="menu:lessons"),
+        ],
     ])
 
 
