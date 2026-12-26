@@ -157,6 +157,8 @@ class CalculatorCopy:
     operations: dict[str, str]
     fields: dict[str, str]
     invalid: str
+    value: str
+    next_button: str
     review: str
     add: str
     calculate: str
@@ -183,7 +185,8 @@ CALCULATOR_COPY = {
             "buy_fee": "Введи комиссию покупки в процентах, от 0 до 100. Например, 0,1 для 0,1%.",
             "sell_fee": "Введи комиссию продажи в процентах, от 0 до 100. Например, 0,1 для 0,1%.",
         },
-        invalid="Введи одно число без валюты или знака %. Подойдёт точка или запятая, до 12 цифр по обе стороны.",
+        invalid="Проверь значение: не больше 12 цифр до запятой и 12 после неё.",
+        value="Текущее значение", next_button="Далее",
         review="Добавлено покупок: {count} из {limit}. Можно рассчитать среднюю цену.",
         add="Добавить покупку", calculate="Рассчитать", cancel="Отмена",
         cancelled="Расчёт отменён.", again="Рассчитать ещё",
@@ -216,7 +219,8 @@ CALCULATOR_COPY = {
             "buy_fee": "Введи комісію купівлі у відсотках, від 0 до 100. Наприклад, 0,1 для 0,1%.",
             "sell_fee": "Введи комісію продажу у відсотках, від 0 до 100. Наприклад, 0,1 для 0,1%.",
         },
-        invalid="Введи одне число без валюти чи знака %. Підійде крапка або кома, до 12 цифр з обох боків.",
+        invalid="Перевір значення: не більше 12 цифр до коми та 12 після неї.",
+        value="Поточне значення", next_button="Далі",
         review="Додано покупок: {count} із {limit}. Можна розрахувати середню ціну.",
         add="Додати купівлю", calculate="Розрахувати", cancel="Скасувати",
         cancelled="Розрахунок скасовано.", again="Розрахувати ще",
@@ -249,7 +253,8 @@ CALCULATOR_COPY = {
             "buy_fee": "Enter the purchase fee as a percent from 0 to 100. For example, 0.1 for 0.1%.",
             "sell_fee": "Enter the sale fee as a percent from 0 to 100. For example, 0.1 for 0.1%.",
         },
-        invalid="Enter one number without a currency symbol or %. Use a dot or comma and up to 12 digits on each side.",
+        invalid="Check the value: use at most 12 digits before the decimal point and 12 after it.",
+        value="Current value", next_button="Next",
         review="Purchases added: {count} of {limit}. You can calculate the average price now.",
         add="Add purchase", calculate="Calculate", cancel="Cancel",
         cancelled="Calculation cancelled.", again="Calculate again",
