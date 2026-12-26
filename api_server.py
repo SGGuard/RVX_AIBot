@@ -20,10 +20,10 @@ from urllib.parse import urljoin
 # ============================================================================
 # On Railway, only the dedicated web service may start the API.
 # ============================================================================
-if os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"):
-    if os.getenv("RAILWAY_SERVICE_NAME") != "web":
-        print("❌ ERROR: The API may run only in the Railway web service.")
-        sys.exit(1)
+_is_railway = bool(os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
+if _is_railway and os.getenv("RAILWAY_SERVICE_NAME") != "web":
+    print("❌ ERROR: The API may run only in the Railway web service.")
+    sys.exit(1)
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status, Query
 from fastapi.responses import JSONResponse, Response
@@ -3068,7 +3068,7 @@ if __name__ == "__main__":
     import uvicorn
     
     port = int(os.getenv("PORT", "8000"))
-    host = os.getenv("HOST", "127.0.0.1")
+    host = os.getenv("HOST", "0.0.0.0" if _is_railway else "127.0.0.1")
     logger.info(f"🚀 Запуск сервера на порту {port}")
     
     uvicorn.run(
