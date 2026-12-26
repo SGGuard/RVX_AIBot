@@ -48,7 +48,10 @@ def main_keyboard(language: str) -> InlineKeyboardMarkup:
         InlineKeyboardButton(copy.help_button, callback_data="menu:help"),
     ]]
     rows.extend([
-        InlineKeyboardButton(f"⏳ {labels[section]}", callback_data=f"menu:{section}")
+        InlineKeyboardButton(
+            f"{'🔖' if section == 'bookmarks' else '⏳'} {labels[section]}",
+            callback_data=f"menu:{section}",
+        )
         for section in row
     ] for row in SECTION_ROWS)
     return InlineKeyboardMarkup(rows)

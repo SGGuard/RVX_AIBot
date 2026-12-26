@@ -7,6 +7,8 @@ from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
 )
 
+from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
+from .bookmark_store import BookmarkStore
 from .config import ConfigurationError, Settings
 from .handlers import help_command, language_callback, menu_callback, settings_command, start
 from .language_store import LanguageStore
@@ -39,6 +41,8 @@ async def register_commands(application: Application) -> None:
 def build_application(settings: Settings) -> Application:
     store = LanguageStore(settings.language_db)
     store.initialize()
+    bookmarks = BookmarkStore(settings.language_db)
+    bookmarks.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
@@ -58,12 +62,15 @@ def build_application(settings: Settings) -> Application:
         Application.builder().token(settings.telegram_token).post_init(initialize).post_shutdown(close).build()
     )
     application.bot_data["language_store"] = store
+    application.bot_data["bookmark_store"] = bookmarks
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("settings", settings_command, filters.ChatType.PRIVATE))
     application.add_handler(CallbackQueryHandler(
         language_callback, pattern=r"^language:(?:open|ru|uk|en)$"
     ))
+    application.add_handler(CallbackQueryHandler(bookmarks_callback, pattern=r"^menu:bookmarks$"))
+    application.add_handler(CallbackQueryHandler(bookmarks_callback, pattern=BOOKMARK_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
