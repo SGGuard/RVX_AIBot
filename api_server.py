@@ -18,13 +18,12 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 # ============================================================================
-# CRITICAL: Prevent API server from running in Railway
+# On Railway, only the dedicated web service may start the API.
 # ============================================================================
-if os.getenv('RAILWAY_ENVIRONMENT') or os.getenv('RAILWAY_PROJECT_ID'):
-    print("❌ ERROR: API server cannot run in Railway environment!")
-    print("    Railway is configured to run BOT ONLY via bot.py")
-    print("    This file (api_server.py) must NOT be executed")
-    sys.exit(1)
+if os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"):
+    if os.getenv("RAILWAY_SERVICE_NAME") != "web":
+        print("❌ ERROR: The API may run only in the Railway web service.")
+        sys.exit(1)
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status, Query
 from fastapi.responses import JSONResponse, Response
