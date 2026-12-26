@@ -1248,27 +1248,119 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "book:save")
 
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
-        languages = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}
-        for code, language in languages.items():
-            with self.subTest(code=code):
-                calls = []
+        cases = {
+            "Ціна зросла після публікації": (51, "uk", "ru", "Russian", "Цена выросла после публикации данных."),
+            "Цена выросла после публикации": (52, "ru", "uk", "Ukrainian", "Ціна зросла після публікації даних."),
+            "Українська новина для третього чату": (53, "uk", "en", "English", "The market rose after the report."),
+            "Русская новость для третьего чата": (53, "ru", "en", "English", "The report confirms the earlier estimate."),
+            "Что такое CPI?": (54, "en-US", None, "English", "CPI measures prices for a basket of goods."),
+        }
+        calls = []
 
-                def gemini(request):
-                    calls.append(json.loads(request.content))
-                    return gemini_response("one", "two", "three")
+        def gemini(request):
+            payload = json.loads(request.content)
+            text = payload["contents"][0]["parts"][0]["text"]
+            _, _, _, language, answer = cases[text]
+            calls.append(text)
+            self.assertIn(f"user-facing text in {language}", payload["systemInstruction"]["parts"][0]["text"])
+            properties = payload["generationConfig"]["responseJsonSchema"]["properties"]
+            for key in ("happened", "matters", "unknown", "answer"):
+                self.assertIn(language, properties[key]["description"])
+            for key in ("crypto", "stocks"):
+                self.assertIn(language, properties[key]["properties"]["mechanism"]["description"])
+            if text == "Что такое CPI?":
+                return structured_response({"kind": "education", "answer": answer})
+            return gemini_response(answer, answer, answer)
 
-                application, request, _ = self.application()
-                async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
-                    application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
-                    await application.start()
-                    try:
-                        await self.callback(application, f"language:{code}")
-                        await self.message(application, "A news item", locale="de")
-                    finally:
-                        await application.stop()
-                self.assertIn(f"user-facing text in {language}", calls[0]["systemInstruction"]["parts"][0]["text"])
-                sections = request.replies[-1]["text"].split("\n\n")
-                self.assertEqual([section.splitlines()[0] for section in sections], list(NEWS_COPY[code].headings))
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                for text, (user_id, telegram, preferred, _, _) in cases.items():
+                    if preferred:
+                        await self.callback(application, f"language:{preferred}", user_id=user_id, chat_id=user_id)
+                    await self.message(application, text, user_id=user_id, locale=telegram)
+            finally:
+                await application.stop()
+        self.assertCountEqual(calls, list(cases))
+        for text, (user_id, _, preferred, _, answer) in cases.items():
+            with self.subTest(text=text):
+                reply, = [item["text"] for item in request.replies if item["chat_id"] == user_id and answer in item["text"]]
+                if preferred is None:
+                    self.assertEqual(reply, answer)
+                else:
+                    sections = reply.split("\n\n")
+                    self.assertEqual([section.splitlines()[0] for section in sections], list(NEWS_COPY[preferred].headings))
+
+    async def test_wrong_language_in_one_market_mechanism_is_corrected_once_with_verified_sources(self):
+        source = "https://www.iana.org/help/example-domains"
+        wrong = "The market has reacted after the report."
+        fixed = "На рынок повлияли новые данные."
+        calls = []
+        budgets = []
+
+        def gemini(request):
+            body = json.loads(request.content)
+            calls.append(body)
+            budgets.append(request.extensions["timeout"]["read"])
+            news = news_payload("Цена выросла.", "Изменился спрос.", "Детали неизвестны.", stocks="indirect")
+            news["stocks"]["mechanism"] = wrong if len(calls) == 1 else fixed
+            response = structured_response(news).json()
+            response["candidates"][0]["urlContextMetadata"] = {"urlMetadata": [{
+                "retrievedUrl": source if len(calls) == 1 else "https://example.org/unverified",
+                "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS",
+            }]}
+            return httpx.Response(200, json=response)
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            explainer = GeminiNewsExplainer(client)
+            application.bot_data["news_explainer"] = explainer
+            await application.start()
+            with patch("rvx_bot.news_urls._host_verdict", return_value="public"):
+                try:
+                    await self.callback(application, "language:ru")
+                    await self.forward(application, photo=True, caption=f"Ціна зросла після новини. {source}")
+                finally:
+                    await application.stop()
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(explainer.budget.requests), 2)
+        self.assertIn("tools", calls[0])
+        self.assertTrue(any("inlineData" in part for part in calls[0]["contents"][0]["parts"]))
+        self.assertNotIn("tools", calls[1])
+        draft, = calls[1]["contents"][0]["parts"]
+        self.assertEqual(json.loads(draft["text"])["stocks"]["mechanism"], wrong)
+        self.assertIn("Correct only the language", calls[1]["systemInstruction"]["parts"][0]["text"])
+        self.assertLessEqual(budgets[1], budgets[0])
+        reply = request.replies[-1]["text"]
+        self.assertIn(fixed, reply)
+        self.assertIn(source, reply)
+        self.assertNotIn(wrong, reply)
+        self.assertNotIn("https://example.org/unverified", reply)
+
+    async def test_persistent_language_failure_returns_localized_error_and_keeps_arithmetic(self):
+        calls = []
+
+        def gemini(request):
+            calls.append(request)
+            return structured_response({"kind": "question", "answer": "The market has risen after the announcement."})
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                await self.callback(application, "language:ru")
+                await self.message(application, "Токен вырос на 35% с $0,80 до $1,00", locale="en")
+            finally:
+                await application.stop()
+        self.assertEqual(len(calls), 2)
+        reply = request.replies[-1]["text"]
+        self.assertIn(NEWS_COPY["ru"].language_unavailable, reply)
+        self.assertIn("+25%. В сообщении заявлено: +35%.", reply)
+        self.assertNotIn("The market", reply)
 
     async def test_channel_forward_uses_saved_language_without_starting_a_session(self):
         for code, language in (("ru", "Russian"), ("uk", "Ukrainian")):
@@ -1357,7 +1449,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             if text == "First news":
                 processing_first.set()
                 await release_first.wait()
-            return gemini_response(text, "context", "unknown")
+                return gemini_response("Цена выросла после публикации.", "Контекст", "Детали")
+            return gemini_response("Ціна зросла після публікації.", "Контекст", "Деталі")
 
         application, request, _ = self.application()
         async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
@@ -1378,5 +1471,5 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("user-facing text in Russian", calls[0]["systemInstruction"]["parts"][0]["text"])
         self.assertIn("user-facing text in Ukrainian", calls[1]["systemInstruction"]["parts"][0]["text"])
-        self.assertIn("Что произошло\nFirst news", request.replies[-2]["text"])
-        self.assertIn("Що сталося\nSecond news", request.replies[-1]["text"])
+        self.assertIn("Что произошло\nЦена выросла", request.replies[-2]["text"])
+        self.assertIn("Що сталося\nЦіна зросла", request.replies[-1]["text"])

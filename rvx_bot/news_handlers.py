@@ -145,6 +145,8 @@ async def explain_news(
         logger.warning("Gemini news explanation unavailable (%s).", reason)
         if reason in {"http_429", "rate_limit"}:
             failure = copy.rate_limited
+        elif reason == "language_mismatch":
+            failure = copy.language_unavailable
         elif reason in TEMPORARY_FAILURES:
             failure = copy.temporarily_unavailable
         else:
