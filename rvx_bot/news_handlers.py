@@ -10,7 +10,9 @@ from telegram.ext import ContextTypes
 from .bookmark_handlers import save_keyboard
 from .handlers import user_language
 from .locales import NEWS_COPY, NewsCopy
-from .news import NEWS_INPUT_LIMIT, DirectAnswer, GeminiNewsExplainer, MarketImpact, NewsImage, NewsUnavailable
+from .news import (
+    NEWS_INPUT_LIMIT, TEMPORARY_FAILURES, DirectAnswer, GeminiNewsExplainer, MarketImpact, NewsImage, NewsUnavailable,
+)
 from .news_urls import select_public_links, split_message_links
 
 logger = logging.getLogger("rvx_bot")
@@ -137,8 +139,14 @@ async def explain_news(
     try:
         result = await explainer.explain(text, PROVIDER_LANGUAGE[language], images, links.urls)
     except NewsUnavailable as error:
-        logger.warning("Gemini news explanation unavailable (%s).", error)
-        failure = copy.rate_limited if str(error) in {"http_429", "rate_limit"} else copy.unavailable
+        reason = str(error)
+        logger.warning("Gemini news explanation unavailable (%s).", reason)
+        if reason in {"http_429", "rate_limit"}:
+            failure = copy.rate_limited
+        elif reason in TEMPORARY_FAILURES:
+            failure = copy.temporarily_unavailable
+        else:
+            failure = copy.unavailable
         if links.urls or links.unreachable:
             notes.append(copy.links_unavailable.format(count=len(links.urls) + links.unreachable))
         await message.reply_text("\n\n".join([failure, *notes]))

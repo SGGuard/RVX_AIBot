@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import httpx
 from telegram import Update
-from telegram.error import TimedOut
+from telegram.error import BadRequest, TimedOut
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
@@ -49,6 +49,7 @@ class TelegramStub(BaseRequest):
     def __init__(self):
         self.replies = []
         self.photos = []
+        self.photo_file_id = "test"
         self.endpoints = []
         self.command_languages = []
         self.callback_answers = []
@@ -72,11 +73,11 @@ class TelegramStub(BaseRequest):
                 "date": 0,
                 "chat": {"id": 42, "type": "private"},
             }
-            if endpoint == "sendPhoto":
+            if endpoint == "sendPhoto" and request_data.multipart_data:
                 self.photos.append(request_data.multipart_data["photo"][1])
             if endpoint in {"sendPhoto", "editMessageCaption"}:
                 result["caption"] = self.replies[-1]["caption"]
-                result["photo"] = [{"file_id": "test", "file_unique_id": "test", "width": 1, "height": 1}]
+                result["photo"] = [{"file_id": self.photo_file_id, "file_unique_id": "test", "width": 1, "height": 1}]
             else:
                 result["text"] = self.replies[-1]["text"]
             if "reply_markup" in self.replies[-1]:
@@ -311,7 +312,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
-            with patch.object(request, "do_request", side_effect=telegram):
+            with patch.object(request, "do_request", side_effect=telegram), patch(
+                "rvx_bot.handlers.WELCOME_UPLOAD_COOLDOWN", 0,
+            ):
                 await application.start()
                 try:
                     for batch in (("Новость 1",), ("Новость 2", "Новость 3")):
@@ -376,13 +379,117 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(request.photos), 1)
 
     async def test_start_falls_back_to_text_when_logo_is_unavailable(self):
-        application, request, _ = self.application()
-        with patch("rvx_bot.handlers.WELCOME_IMAGE", self.db.with_name("missing.png")):
+        with patch("rvx_bot.__main__.WELCOME_IMAGE", self.db.with_name("missing.png")):
+            application, request, _ = self.application()
             async with application:
                 await self.command(application, "/start")
+        self.assertNotIn("sendPhoto", request.endpoints)
         self.assertEqual(request.photos, [])
         self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
         self.assertIn("reply_markup", request.replies[-1])
+
+    async def test_start_reuses_photo_id_after_restart_and_uploads_replaced_image(self):
+        image = self.db.with_name("welcome.png")
+        original = b"\x89PNG\r\n\x1a\noriginal"
+        replacement = b"\x89PNG\r\n\x1a\nreplacement"
+        image.write_bytes(original)
+        with patch("rvx_bot.__main__.WELCOME_IMAGE", image):
+            application, request, _ = self.application()
+            async with application:
+                await self.command(application, "/start")
+                await self.command(application, "/start", user_id=51)
+            self.assertEqual(request.photos, [original])
+            self.assertEqual(request.replies[-1]["photo"], "test")
+
+            restarted, request, _ = self.application()
+            async with restarted:
+                await self.command(restarted, "/start")
+            self.assertEqual(request.photos, [])
+            self.assertEqual(request.replies[-1]["photo"], "test")
+
+            image.write_bytes(replacement)
+            updated, request, _ = self.application()
+            request.photo_file_id = "new-id"
+            async with updated:
+                await self.command(updated, "/start")
+                await self.command(updated, "/start")
+            self.assertEqual(request.photos, [replacement])
+            self.assertEqual(request.replies[-1]["photo"], "new-id")
+
+    async def test_start_invalid_photo_id_uses_text_and_is_forgotten_on_restart(self):
+        application, request, _ = self.application()
+        original_request = request.do_request
+
+        async def send(url, method, request_data=None, **timeouts):
+            if url.endswith("/sendPhoto") and request_data.parameters.get("photo") == "test":
+                raise BadRequest("Wrong file identifier: secret-marker")
+            return await original_request(url, method, request_data, **timeouts)
+
+        async with application:
+            await self.command(application, "/start")
+            with patch.object(request, "do_request", side_effect=send), self.assertLogs("rvx_bot") as logs:
+                await self.command(application, "/start")
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+        self.assertNotIn("secret-marker", "\n".join(logs.output))
+
+        restarted, request, _ = self.application()
+        request.photo_file_id = "replacement-id"
+        async with restarted:
+            await self.command(restarted, "/start")
+            await self.command(restarted, "/start")
+        self.assertEqual(len(request.photos), 1)
+        self.assertEqual(request.replies[-1]["photo"], "replacement-id")
+
+    async def test_start_slow_upload_yields_text_and_skips_repeated_upload_during_cooldown(self):
+        application, request, _ = self.application()
+        original_request = request.do_request
+        attempts = []
+
+        async def send(url, method, request_data=None, **timeouts):
+            if url.endswith("/sendPhoto"):
+                attempts.append(url.rsplit("/", 1)[-1])
+                await asyncio.Event().wait()
+            return await original_request(url, method, request_data, **timeouts)
+
+        async with application:
+            with patch.object(request, "do_request", side_effect=send), self.assertLogs("rvx_bot") as logs:
+                await asyncio.wait_for(self.command(application, "/start"), timeout=2)
+                await asyncio.wait_for(self.command(application, "/start"), timeout=1)
+        self.assertEqual(attempts, ["sendPhoto"])
+        self.assertEqual(len(request.replies), 2)
+        self.assertEqual(request.replies[0]["text"], request.replies[1]["text"])
+        self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+        output = "\n".join(logs.output)
+        self.assertIn("Telegram start photo mode=upload outcome=TimeoutError duration_ms=", output)
+        self.assertIn("Telegram start text duration_ms=", output)
+        self.assertIn("Telegram start duration_ms=", output)
+
+    async def test_start_is_served_while_gemini_is_still_processing_news_in_the_same_chat(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def gemini(request):
+            started.set()
+            await release.wait()
+            return gemini_response("Событие", "Контекст", "Детали")
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                await application.update_queue.put(self.message_update(application, "Новость"))
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await application.update_queue.put(self.message_update(application, "/start", entities=[
+                    {"type": "bot_command", "offset": 0, "length": len("/start")},
+                ]))
+                await asyncio.wait_for(application.update_queue.join(), timeout=2)
+                self.assertEqual(len(request.replies), 1)
+                self.assertIn(COPY["ru"].welcome, request.replies[0]["caption"])
+            finally:
+                release.set()
+                await application.stop()
+        self.assertIn("Событие", request.replies[-1]["text"])
 
     async def test_settings_persist_across_instances_and_isolate_two_users(self):
         application, request, _ = self.application()
@@ -600,7 +707,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     async def test_news_provider_failure_is_localized_and_offers_manual_retry(self):
-        for failure in ("503", "429", "timeout", "malformed", "blocked"):
+        for failure in ("503", "429", "401", "403", "timeout", "malformed", "blocked"):
             with self.subTest(failure=failure):
                 calls = []
 
@@ -623,10 +730,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.message(application, "Текст новини", locale="en")
                     finally:
                         await application.stop()
-                self.assertEqual(calls, [GEMINI_URL])
+                self.assertEqual(calls, [GEMINI_URL] * (2 if failure == "503" else 1))
+                copy = NEWS_COPY["uk"]
+                expected = {"503": copy.temporarily_unavailable, "429": copy.rate_limited}
                 self.assertEqual(
                     request.replies[-1]["text"],
-                    NEWS_COPY["uk"].rate_limited if failure == "429" else NEWS_COPY["uk"].unavailable,
+                    expected.get(failure, copy.unavailable),
                 )
                 self.assertNotIn("reply_markup", request.replies[-1])
                 self.assertEqual(application.user_data[42]["news_inbox"].pending, 0)

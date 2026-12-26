@@ -11,11 +11,12 @@ from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
 from .chat_updates import ChatUpdateProcessor
 from .config import ConfigurationError, Settings
-from .handlers import help_command, language_callback, menu_callback, settings_command, start
+from .handlers import WELCOME_IMAGE, help_command, language_callback, menu_callback, settings_command, start
 from .language_store import LanguageStore
 from .locales import COPY, DEFAULT_LANGUAGE
 from .news import GeminiNewsExplainer
 from .news_handlers import acknowledge_old_news_button, receive_news
+from .welcome_photo import WelcomePhoto
 
 logger = logging.getLogger("rvx_bot")
 
@@ -69,6 +70,9 @@ def build_application(settings: Settings) -> Application:
     )
     application.bot_data["language_store"] = store
     application.bot_data["bookmark_store"] = bookmarks
+    application.bot_data["welcome_photo"] = WelcomePhoto(
+        WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
+    )
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("settings", settings_command, filters.ChatType.PRIVATE))
