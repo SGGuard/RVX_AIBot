@@ -58,7 +58,8 @@ def main_keyboard(language: str) -> InlineKeyboardMarkup:
 
 
 def welcome(language: str) -> str:
-    return f"<b>RVX</b>\n\n{escape(COPY[language].welcome)}"
+    copy = COPY[language]
+    return f"<b>{escape(copy.welcome_title)}</b>\n\n{escape(copy.welcome)}"
 
 
 def help_text(language: str) -> str:
