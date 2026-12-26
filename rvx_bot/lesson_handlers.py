@@ -7,8 +7,9 @@ from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, 
 from telegram.ext import ContextTypes
 
 from .handlers import end_calculator, main_keyboard, private_menu_message, render_menu, user_language, welcome
-from .lessons import LESSONS
-from .locales import COPY
+from .lessons import LESSONS, Lesson
+from .locales import COPY, SECTION_LABELS
+from .trading_lessons import TRADING_LESSONS
 
 
 LESSON_PATTERN = r"^(?:menu:lessons$|edu:)"
@@ -17,7 +18,7 @@ LESSON_VIEW = "lesson_view"
 
 @dataclass(frozen=True)
 class CourseCopy:
-    title: str
+    choose: str
     progress: str
     example: str
     question: str
@@ -32,20 +33,40 @@ class CourseCopy:
 
 COURSE_COPY = {
     "ru": CourseCopy(
-        "Основы криптовалют", "Прогресс: {done}/{total}", "Пример", "Вопрос {current}/{total}",
+        "Выбери учебный модуль.", "Прогресс: {done}/{total}", "Пример", "Вопрос {current}/{total}",
         "Проверить себя", "✅ Верно", "Пока неверно", "Попробовать ещё раз", "Следующий вопрос",
         "Завершить урок", "✅ Урок пройден",
     ),
     "uk": CourseCopy(
-        "Основи криптовалют", "Прогрес: {done}/{total}", "Приклад", "Запитання {current}/{total}",
+        "Вибери навчальний модуль.", "Прогрес: {done}/{total}", "Приклад", "Запитання {current}/{total}",
         "Перевірити себе", "✅ Правильно", "Поки неправильно", "Спробувати ще раз", "Наступне запитання",
         "Завершити урок", "✅ Урок пройдено",
     ),
     "en": CourseCopy(
-        "Cryptocurrency basics", "Progress: {done}/{total}", "Example", "Question {current}/{total}",
+        "Choose a learning module.", "Progress: {done}/{total}", "Example", "Question {current}/{total}",
         "Test yourself", "✅ Correct", "Not quite", "Try again", "Next question",
         "Finish lesson", "✅ Lesson complete",
     ),
+}
+
+
+@dataclass(frozen=True)
+class Module:
+    titles: dict[str, str]
+    lessons: dict[str, Lesson]
+
+    def completed(self, lesson_id: str, answers: dict[str, set[int]]) -> bool:
+        correct_questions = range(len(self.lessons[lesson_id].correct))
+        return set(correct_questions).issubset(answers.get(lesson_id, set()))
+
+    def count_completed(self, answers: dict[str, set[int]]) -> int:
+        return sum(self.completed(lesson_id, answers) for lesson_id in self.lessons)
+
+
+# Lesson IDs remain global and stable so the existing SQLite progress needs no migration.
+MODULES = {
+    "crypto": Module({"ru": "Основы криптовалют", "uk": "Основи криптовалют", "en": "Cryptocurrency basics"}, LESSONS),
+    "trading": Module({"ru": "Основы торговли", "uk": "Основи торгівлі", "en": "Trading basics"}, TRADING_LESSONS),
 }
 
 
@@ -53,7 +74,8 @@ COURSE_COPY = {
 class LessonView:
     message_id: int
     token: str = field(default_factory=lambda: token_hex(6))
-    screen: str = "catalog"
+    screen: str = "modules"
+    module_id: str = ""
     lesson_id: str = ""
     question_index: int = 0
     correct: bool = False
@@ -66,25 +88,34 @@ class LessonView:
         return InlineKeyboardButton(label, callback_data=f"edu:{self.token}:{action}")
 
 
-def _completed(lesson_id: str, answers: dict[str, set[int]]) -> bool:
-    return set(range(len(LESSONS[lesson_id].correct))).issubset(answers.get(lesson_id, set()))
-
-
 async def _draw(
     query: CallbackQuery, message: Message, view: LessonView, language: str, answers: dict[str, set[int]],
 ) -> None:
     copy = COURSE_COPY[language]
     back = COPY[language].back_button
-    progress = copy.progress.format(done=sum(_completed(key, answers) for key in LESSONS), total=len(LESSONS))
-    if view.screen == "catalog":
-        text = f"<b>📚 {escape(copy.title)}</b>\n\n{escape(progress)}"
+    if view.screen == "modules":
+        text = f"<b>📚 {escape(SECTION_LABELS[language]['lessons'])}</b>\n\n{escape(copy.choose)}"
         rows = [
-            [view.button(f"{'✅' if _completed(key, answers) else '○'} {lesson.text[language].title}", f"open:{key}")]
-            for key, lesson in LESSONS.items()
+            [view.button(
+                f"{module.titles[language]} · {module.count_completed(answers)}/{len(module.lessons)}", f"module:{key}",
+            )]
+            for key, module in MODULES.items()
         ]
         rows.append([view.button(back, "exit")])
+        await render_menu(query, message, text, InlineKeyboardMarkup(rows))
+        return
+
+    module = MODULES[view.module_id]
+    progress = copy.progress.format(done=module.count_completed(answers), total=len(module.lessons))
+    if view.screen == "catalog":
+        text = f"<b>📚 {escape(module.titles[language])}</b>\n\n{escape(progress)}"
+        rows = [
+            [view.button(f"{'✅' if module.completed(key, answers) else '○'} {lesson.text[language].title}", f"open:{key}")]
+            for key, lesson in module.lessons.items()
+        ]
+        rows.append([view.button(back, "modules")])
     else:
-        lesson = LESSONS[view.lesson_id]
+        lesson = module.lessons[view.lesson_id]
         localized = lesson.text[language]
         title = f"<b>{escape(localized.title)}</b>"
         if view.screen == "read":
@@ -131,7 +162,7 @@ async def lessons_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         end_calculator(context)
         view = LessonView(message.message_id)
         context.user_data[LESSON_VIEW] = view
-        action = "catalog"
+        action = "modules"
     else:
         parts = query.data.split(":", 2)
         if view is None or len(parts) != 3 or parts[1] != view.token or view.message_id != message.message_id:
@@ -140,33 +171,44 @@ async def lessons_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     language = await user_language(query.from_user, context)
     answers: dict[str, set[int]] = {}
-    if action == "exit" and view.screen == "catalog":
+    if action == "exit" and view.screen == "modules":
         context.user_data.pop(LESSON_VIEW, None)
         await render_menu(query, message, welcome(language), main_keyboard(language))
         return
-    if action == "catalog":
+    command, _, selection = action.partition(":")
+    module = MODULES.get(view.module_id)
+    lesson = module.lessons.get(view.lesson_id) if module is not None else None
+    if action == "modules" and view.screen in {"modules", "catalog"}:
+        answers = await asyncio.to_thread(store.answers, user_id)
+        view.move("modules")
+    elif command == "module" and view.screen == "modules" and selection in MODULES:
+        answers = await asyncio.to_thread(store.answers, user_id)
+        view.module_id = selection
+        view.lesson_id = ""
+        view.move("catalog")
+    elif action == "catalog" and view.screen in {"read", "done"}:
         answers = await asyncio.to_thread(store.answers, user_id)
         view.move("catalog")
-    elif action.startswith("open:") and view.screen == "catalog" and action[5:] in LESSONS:
-        view.lesson_id = action[5:]
+    elif command == "open" and view.screen == "catalog" and module is not None and selection in module.lessons:
+        view.lesson_id = selection
         view.move("read")
     elif action == "read" and view.screen in {"question", "feedback"}:
         view.move("read")
-    elif action == "quiz" and view.screen == "read":
+    elif action == "quiz" and view.screen == "read" and lesson is not None:
         answers = await asyncio.to_thread(store.answers, user_id)
         answered = answers.get(view.lesson_id, set())
-        view.question_index = next((i for i in range(len(LESSONS[view.lesson_id].correct)) if i not in answered), 0)
+        view.question_index = next((i for i in range(len(lesson.correct)) if i not in answered), 0)
         view.move("question")
-    elif action in {"answer:0", "answer:1", "answer:2"} and view.screen == "question":
+    elif action in {"answer:0", "answer:1", "answer:2"} and view.screen == "question" and lesson is not None:
         chosen = int(action[-1])
-        view.correct = chosen == LESSONS[view.lesson_id].correct[view.question_index]
+        view.correct = chosen == lesson.correct[view.question_index]
         if view.correct:
             await asyncio.to_thread(store.mark_correct, user_id, view.lesson_id, view.question_index)
         view.move("feedback")
     elif view.screen == "feedback" and action == "retry" and not view.correct:
         view.move("question")
-    elif view.screen == "feedback" and view.correct:
-        last = view.question_index + 1 == len(LESSONS[view.lesson_id].correct)
+    elif view.screen == "feedback" and view.correct and lesson is not None:
+        last = view.question_index + 1 == len(lesson.correct)
         if action == "next" and not last:
             view.question_index += 1
             view.move("question")
