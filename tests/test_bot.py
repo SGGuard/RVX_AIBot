@@ -123,6 +123,14 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn("offline-placeholder", repr(Settings("offline-placeholder")))
         self.assertNotIn("gemini-placeholder", repr(Settings("bot", gemini_api_key="gemini-placeholder")))
 
+    def test_coingecko_demo_key_is_optional_and_omitted_from_repr(self):
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "offline"}, clear=True):
+            self.assertEqual(Settings.from_env().coingecko_api_key, "")
+            with patch.dict(os.environ, {"COINGECKO_API_KEY": " demo-offline-placeholder "}):
+                settings = Settings.from_env()
+                self.assertEqual(settings.coingecko_api_key, "demo-offline-placeholder")
+                self.assertNotIn("demo-offline-placeholder", repr(settings))
+
     def test_railway_requires_volume_and_selects_its_database(self):
         env = {"TELEGRAM_BOT_TOKEN": "offline-placeholder", "RAILWAY_PROJECT_ID": "test"}
         with patch.dict(os.environ, env, clear=True):
@@ -140,13 +148,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.db = Path(directory.name) / "languages.db"
 
-    def application(self, *, preload_chat_id=None):
+    def application(self, *, preload_chat_id=None, coingecko_api_key=""):
         request = TelegramStub()
         polling_request = TelegramStub()
         builder = Application.builder().request(request).get_updates_request(polling_request)
         with patch.object(Application, "builder", return_value=builder):
             application = build_application(Settings(
-                "1:offline-placeholder", self.db, welcome_preload_chat_id=preload_chat_id,
+                "1:offline-placeholder", self.db, welcome_preload_chat_id=preload_chat_id, coingecko_api_key=coingecko_api_key,
             ))
         return application, request, polling_request
 
@@ -253,7 +261,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 1])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -585,9 +593,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market"],
         }
         link_limits = {
             "ru": "Максимум две ссылки на сообщение.",
@@ -605,11 +613,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 1])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -775,6 +783,94 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.lesson_button(request, f"module:{module}")["text"].endswith("5/5"))
             await self.tap_lesson(application, request, "menu:profile", locale="en")
             self.assertIn("Lessons completed: 10/10", request.replies[-1]["text"])
+
+    async def test_market_screens_use_one_shared_cache_and_the_current_language(self):
+        from test_market import market_row
+
+        application, request, _ = self.application(coingecko_api_key="demo-offline-placeholder")
+        data = [
+            market_row("bitcoin", 4, symbol="btc"),
+            market_row("ethereum", None, symbol="eth", current_price=None, market_cap=None),
+            market_row("solana", -2, symbol="sol"),
+            market_row("binancecoin", -8, symbol="bnb"),
+        ]
+        http_requests = []
+
+        def respond(query):
+            http_requests.append(query)
+            return httpx.Response(200, json=data)
+
+        make_client = httpx.AsyncClient
+
+        def client_with_mock(**kwargs):
+            return make_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
+        async with application:
+            with patch("rvx_bot.__main__.httpx.AsyncClient", side_effect=client_with_mock):
+                await application.post_init(application)
+            try:
+                self.assertEqual(len(http_requests), 0)
+                for index, (language, labels) in enumerate({
+                    "ru": ("Рынок · Обзор", "Топ роста 24ч", "Топ падения 24ч", "Топ-100 по капитализации", "$20,25", "Цена —"),
+                    "uk": ("Ринок · Огляд", "Топ зростання 24г", "Топ падіння 24г", "Топ-100 за капіталізацією", "$20,25", "Ціна —"),
+                    "en": ("Market · Overview", "Top gainers 24h", "Top losers 24h", "Top 100 by market cap", "$20.25", "Price —"),
+                }.items()):
+                    with self.subTest(language=language):
+                        user_id = 42 + index
+                        photo = index != 2
+                        field = "caption" if photo else "text"
+                        overview, gainers, losers, scope, price, missing = labels
+                        await self.callback(
+                            application, f"language:{language}", user_id=user_id, chat_id=user_id, from_photo=photo,
+                        )
+                        await self.tap_lesson(application, request, "menu:back", user_id=user_id)
+                        await self.tap_lesson(application, request, "menu:market", user_id=user_id)
+                        card = request.replies[-1][field]
+                        for expected in (overview, price, missing, "2026-10-02 13:00 UTC", "Data provided by CoinGecko",
+                                         "https://www.coingecko.com/en/api?utm_source=chatgpt.com"):
+                            self.assertIn(expected, card)
+                        self.assertLessEqual(len(card.encode("utf-16-le")) // 2, 1024)
+                        for symbol in ("BTC", "ETH", "SOL", "BNB"):
+                            self.assertIn(f"<b>{symbol}</b>", card)
+                        await self.tap_lesson(application, request, "market:gainers", user_id=user_id)
+                        card = request.replies[-1][field]
+                        self.assertIn(gainers, card)
+                        self.assertIn(scope, card)
+                        self.assertIn("1. <b>BTC</b>", card)
+                        for symbol in ("ETH", "BNB", "SOL"):
+                            self.assertNotIn(f"<b>{symbol}</b>", card)
+                        await self.tap_lesson(application, request, "market:losers", user_id=user_id)
+                        card = request.replies[-1][field]
+                        self.assertIn(losers, card)
+                        self.assertIn("1. <b>BNB</b>", card)
+                        self.assertIn("2. <b>SOL</b>", card)
+                        await self.tap_lesson(application, request, "market:refresh:losers", user_id=user_id)
+                        self.assertEqual(request.replies[-1][field], card)
+                        await self.tap_lesson(application, request, "menu:back", user_id=user_id)
+                        self.assertIn(COPY[language].welcome, request.replies[-1][field])
+                self.assertEqual(len(http_requests), 1)
+                self.assertEqual(http_requests[0].headers["x-cg-demo-api-key"], "demo-offline-placeholder")
+                self.assertNotIn("demo-offline-placeholder", str(http_requests[0].url))
+                self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
+                self.assertNotIn("sendMessage", request.endpoints)
+                explainer.explain.assert_not_awaited()
+            finally:
+                client = application.bot_data["market_client"]
+                application.bot_data.pop("news_explainer")
+                await application.post_shutdown(application)
+                self.assertTrue(client.is_closed)
+
+    async def test_market_without_configured_key_shows_unavailable_and_goes_back(self):
+        application, request, _ = self.application()
+        async with application:
+            await application.post_init(application)
+            self.assertNotIn("market_data", application.bot_data)
+            await self.callback(application, "menu:market")
+            self.assertIn("Рыночные данные пока недоступны.", request.replies[-1]["text"])
+            await self.tap_lesson(application, request, "menu:back")
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
 
     async def test_resource_library_links_and_back_navigation_in_all_languages(self):
         application, request, _ = self.application()

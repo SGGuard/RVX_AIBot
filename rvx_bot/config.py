@@ -14,12 +14,15 @@ class Settings:
     gemini_api_key: str = field(default="", repr=False)
     welcome_preload_chat_id: int | None = field(default=None, repr=False)
 
+    coingecko_api_key: str = field(default="", repr=False)
+
     @classmethod
     def from_env(cls) -> "Settings":
         token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
         if not token:
             raise ConfigurationError("Set TELEGRAM_BOT_TOKEN before starting the bot.")
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        coingecko_key = os.environ.get("COINGECKO_API_KEY", "").strip()
         raw_chat_id = os.environ.get("WELCOME_PRELOAD_CHAT_ID", "").strip()
         preload_chat_id = None
         if len(raw_chat_id) <= 16 and raw_chat_id.isascii() and raw_chat_id.isdecimal():
@@ -30,5 +33,10 @@ class Settings:
             mount = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
             if not mount or not Path(mount).is_dir():
                 raise ConfigurationError("Attach a Railway volume for language settings.")
-            return cls(token, Path(mount) / "rvx-bot" / "languages.db", gemini_key, preload_chat_id)
-        return cls(token, gemini_api_key=gemini_key, welcome_preload_chat_id=preload_chat_id)
+            language_db = Path(mount) / "rvx-bot" / "languages.db"
+        else:
+            language_db = cls.language_db
+        return cls(
+            token, language_db, gemini_api_key=gemini_key, welcome_preload_chat_id=preload_chat_id,
+            coingecko_api_key=coingecko_key,
+        )

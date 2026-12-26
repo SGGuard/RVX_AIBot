@@ -19,6 +19,8 @@ from .language_store import LanguageStore
 from .lesson_handlers import LESSON_PATTERN, lessons_callback
 from .lesson_store import LessonStore
 from .locales import COPY, DEFAULT_LANGUAGE
+from .market import MarketData
+from .market_handlers import MARKET_PATTERN, market_callback
 from .news import GeminiNewsExplainer
 from .news_handlers import acknowledge_old_news_button, receive_news
 from .practice_handlers import PRACTICE_PATTERN, practice_callback
@@ -61,6 +63,10 @@ def build_application(settings: Settings) -> Application:
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
+        if settings.coingecko_api_key:
+            market_client = httpx.AsyncClient(headers={"x-cg-demo-api-key": settings.coingecko_api_key})
+            application.bot_data["market_client"] = market_client
+            application.bot_data["market_data"] = MarketData(market_client)
         if settings.gemini_api_key:
             client = httpx.AsyncClient(
                 headers={"x-goog-api-key": settings.gemini_api_key},
@@ -69,6 +75,10 @@ def build_application(settings: Settings) -> Application:
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
 
     async def close(application: Application) -> None:
+        market_client = application.bot_data.pop("market_client", None)
+        if market_client is not None:
+            application.bot_data.pop("market_data", None)
+            await market_client.aclose()
         explainer = application.bot_data.pop("news_explainer", None)
         if explainer is not None:
             await explainer.client.aclose()
@@ -107,6 +117,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(practice_callback, pattern=PRACTICE_PATTERN))
     application.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^menu:profile$"))
     application.add_handler(CallbackQueryHandler(resource_callback, pattern=RESOURCE_PATTERN))
+    application.add_handler(CallbackQueryHandler(market_callback, pattern=MARKET_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
