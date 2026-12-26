@@ -20,6 +20,41 @@ class NumericChecksTests(TestCase):
         self.assertIn("−3 в.п. (−300 б.п.); −25% від початкового значення", format_checks((result,), "uk"))
         self.assertIn("−3 pp (−300 bp); −25% relative to the original value", format_checks((result,), "en"))
 
+    def test_exact_telegram_message_checks_the_claim_before_the_values(self):
+        result, = check_changes("цена токена за сутки выросла на 35% с $0,80 до $1,00")
+        self.assertEqual(result, ChangeCheck("$0,80", "$1,00", Decimal("25"), conflicting_claim="+35%"))
+        self.assertEqual(
+            format_checks((result,), "ru"),
+            "Проверка расчёта\n$0,80 → $1,00: +25%. В сообщении заявлено: +35%.",
+        )
+
+    def test_leading_claims_handle_ukrainian_and_english_and_keep_the_direction(self):
+        for text, relative, conflict in (
+            ("Ціна токена за добу зросла на 35% з $0,80 до $1,00.", "25", "+35%"),
+            ("The token price rose by 35% from $0.80 to $1.00.", "25", "+35%"),
+            ("The token price fell by 35% from $1.00 to $0.80.", "-20", "−35%"),
+            ("Безробіття знизилося на 25% з 12% до 9%.", "-25", None),
+            ("The token price rose by 25% from $0.80 to $1.00.", "25", None),
+        ):
+            with self.subTest(text=text):
+                result, = check_changes(text)
+                self.assertEqual(result.relative, Decimal(relative))
+                self.assertEqual(result.conflicting_claim, conflict)
+
+    def test_leading_claims_do_not_exempt_unrelated_numbers_or_context(self):
+        for text in (
+            "Цена выросла на 35% с $0,80 до €1,00.",
+            "Ціна зросла на 35% із $0,80 за тиждень до $1,00 за місяць.",
+            "The daily price rose by 35% from $0.80 to $1.00 monthly.",
+            "The price rose by 35% from $0.80 in Q1 to $1.00 in Q2.",
+            "The price rose by 35% from $0.80 to trading volume of $1.00.",
+            "The price rose by 35% while volume rose from $0.80 to $1.00.",
+            "Объём вырос на 5%; цена выросла на 35% с $0,80 до $1,00.",
+            "Цена выросла на 35% с $0,80 до $1,00, заявлено +22%.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(check_changes(text), ())
+
     def test_claims_compare_only_matching_measures_and_displayed_precision(self):
         for text, conflict in (
             ("Unemployment fell from 12% to 9%, reported −3 percentage points.", None),
