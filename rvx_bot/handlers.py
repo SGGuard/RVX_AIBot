@@ -1,11 +1,15 @@
 import asyncio
+from html import escape
+from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
-from telegram.constants import ChatType
+from telegram.constants import ChatType, ParseMode
 from telegram.ext import ContextTypes
 
 from .language_store import LanguageStore
 from .locales import COPY, LANGUAGE_NAMES, language_from_telegram
+
+WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
 
 
 def language_store(context: ContextTypes.DEFAULT_TYPE) -> LanguageStore:
@@ -39,7 +43,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton(copy.settings_button, callback_data="language:open")]
         ])
-    await message.reply_text(copy.welcome, reply_markup=keyboard)
+    caption = f"<b>RVX</b>\n\n{escape(copy.welcome)}"
+    try:
+        photo = WELCOME_IMAGE.open("rb")
+    except OSError:
+        await message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        return
+    with photo:
+        await message.reply_photo(
+            photo,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+            write_timeout=30,
+        )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -78,7 +95,10 @@ async def language_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if code == "open":
         language = await user_language(query.from_user, context)
         text = COPY[language].language_prompt
-    elif code in COPY:
+        if message.photo:
+            await message.reply_text(text, reply_markup=language_keyboard(language))
+            return
+    elif code in COPY and not message.photo:
         language = code
         await asyncio.to_thread(language_store(context).set, query.from_user.id, language)
         text = COPY[language].language_saved

@@ -17,6 +17,8 @@ from rvx_bot.locales import COPY, LANGUAGE_NAMES
 class TelegramStub(BaseRequest):
     def __init__(self):
         self.replies = []
+        self.photos = []
+        self.endpoints = []
         self.command_languages = []
         self.closed = False
 
@@ -28,16 +30,22 @@ class TelegramStub(BaseRequest):
 
     async def do_request(self, url, method, request_data=None, **timeouts):
         endpoint = url.rsplit("/", 1)[-1]
+        self.endpoints.append(endpoint)
         if endpoint == "getMe":
             result = {"id": 1, "is_bot": True, "first_name": "RVX", "username": "rvx_testbot"}
-        elif endpoint in {"sendMessage", "editMessageText"}:
+        elif endpoint in {"sendMessage", "editMessageText", "sendPhoto"}:
             self.replies.append(request_data.parameters)
             result = {
                 "message_id": 10,
                 "date": 0,
                 "chat": {"id": 42, "type": "private"},
-                "text": self.replies[-1]["text"],
             }
+            if endpoint == "sendPhoto":
+                self.photos.append(request_data.multipart_data["photo"][1])
+                result["caption"] = self.replies[-1]["caption"]
+                result["photo"] = [{"file_id": "test", "file_unique_id": "test", "width": 1, "height": 1}]
+            else:
+                result["text"] = self.replies[-1]["text"]
             if "reply_markup" in self.replies[-1]:
                 result["reply_markup"] = self.replies[-1]["reply_markup"]
         elif endpoint == "answerCallbackQuery":
@@ -98,17 +106,20 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             },
         }, application.bot))
 
-    async def callback(self, application, data, *, user_id=42, chat_id=42):
+    async def callback(self, application, data, *, user_id=42, chat_id=42, from_photo=False):
+        message = {"message_id": 10, "date": 0, "chat": {"id": chat_id, "type": "private"}}
+        if from_photo:
+            message["caption"] = "RVX"
+            message["photo"] = [{"file_id": "test", "file_unique_id": "test", "width": 1, "height": 1}]
+        else:
+            message["text"] = "Previous message"
         await application.process_update(Update.de_json({
             "update_id": 2,
             "callback_query": {
                 "id": "offline-click",
                 "chat_instance": "offline-chat",
                 "from": {"id": user_id, "is_bot": False, "first_name": "User", "language_code": "ru"},
-                "message": {
-                    "message_id": 10, "date": 0, "chat": {"id": chat_id, "type": "private"},
-                    "text": "Previous message",
-                },
+                "message": message,
                 "data": data,
             },
         }, application.bot))
@@ -124,7 +135,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await application.stop()
         self.assertEqual(len(request.replies), 2)
-        self.assertEqual(request.replies[0]["text"], COPY["ru"].welcome)
+        self.assertEqual(request.replies[0]["caption"], f"<b>RVX</b>\n\n{COPY['ru'].welcome}")
+        self.assertEqual(request.replies[0]["parse_mode"], "HTML")
+        self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(request.replies[0]["reply_markup"]["inline_keyboard"][0][0], {
+            "text": COPY["ru"].settings_button, "callback_data": "language:open",
+        })
         self.assertIn("/settings", request.replies[1]["text"])
         self.assertCountEqual(request.command_languages, ["ru", "uk", None])
         self.assertTrue(request.closed)
@@ -138,7 +154,30 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             for locale, expected in (("ru-RU", "ru"), ("uk-UA", "uk"), ("en-US", "en"), ("de", "en")):
                 with self.subTest(locale=locale):
                     await self.command(application, "/start", locale=locale)
-                    self.assertEqual(request.replies[-1]["text"], COPY[expected].welcome)
+                    self.assertIn(COPY[expected].welcome, request.replies[-1]["caption"])
+
+    async def test_settings_button_on_photo_sends_a_separate_language_menu(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.command(application, "/start")
+            await self.callback(application, "language:open", from_photo=True)
+            self.assertEqual(len(request.photos), 1)
+            self.assertEqual(request.endpoints[-2:], ["answerCallbackQuery", "sendMessage"])
+            menu = request.replies[-1]
+            self.assertEqual(menu["text"], COPY["ru"].language_prompt)
+            self.assertEqual(len(menu["reply_markup"]["inline_keyboard"]), 3)
+            await self.callback(application, "language:uk")
+            await self.command(application, "/start")
+            self.assertIn(COPY["uk"].welcome, request.replies[-1]["caption"])
+
+    async def test_start_falls_back_to_text_when_logo_is_unavailable(self):
+        application, request, _ = self.application()
+        with patch("rvx_bot.handlers.WELCOME_IMAGE", self.db.with_name("missing.png")):
+            async with application:
+                await self.command(application, "/start")
+        self.assertEqual(request.photos, [])
+        self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+        self.assertIn("reply_markup", request.replies[-1])
 
     async def test_settings_persist_across_instances_and_isolate_two_users(self):
         application, request, _ = self.application()
@@ -159,12 +198,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         restarted, request, _ = self.application()
         async with restarted:
             await self.command(restarted, "/start", locale="en")
-            self.assertEqual(request.replies[-1]["text"], COPY["uk"].welcome)
+            self.assertIn(COPY["uk"].welcome, request.replies[-1]["caption"])
             await self.command(restarted, "/start", user_id=51, locale="ru")
-            self.assertEqual(request.replies[-1]["text"], COPY["ru"].welcome)
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["caption"])
             await self.callback(restarted, "language:en")
             await self.command(restarted, "/start")
-            self.assertEqual(request.replies[-1]["text"], COPY["en"].welcome)
+            self.assertIn(COPY["en"].welcome, request.replies[-1]["caption"])
 
     async def test_handler_error_logs_only_exception_type(self):
         context = type("Context", (), {"error": RuntimeError("private payload")})()
