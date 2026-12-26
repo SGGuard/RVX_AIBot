@@ -10,7 +10,7 @@ from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
 from .language_store import LanguageStore
-from .locales import COPY, LANGUAGE_NAMES, SECTION_LABELS, SECTION_ROWS, language_from_telegram
+from .locales import COPY, LANGUAGE_NAMES, ROADMAP_GROUPS, ROADMAP_SECTIONS, SECTION_LABELS, language_from_telegram
 from .welcome_photo import WelcomePhoto
 
 WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
@@ -49,19 +49,16 @@ def back_row(language: str) -> list[InlineKeyboardButton]:
 
 def main_keyboard(language: str) -> InlineKeyboardMarkup:
     copy = COPY[language]
-    labels = SECTION_LABELS[language]
-    rows = [[
-        InlineKeyboardButton(copy.settings_button, callback_data="language:open"),
-        InlineKeyboardButton(copy.help_button, callback_data="menu:help"),
-    ]]
-    rows.extend([
-        InlineKeyboardButton(
-            f"{'🔖' if section == 'bookmarks' else '⏳'} {labels[section]}",
-            callback_data=f"menu:{section}",
-        )
-        for section in row
-    ] for row in SECTION_ROWS)
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"🔖 {SECTION_LABELS[language]['bookmarks']}", callback_data="menu:bookmarks"),
+            InlineKeyboardButton(copy.settings_button, callback_data="language:open"),
+        ],
+        [
+            InlineKeyboardButton(copy.guide_button, callback_data="menu:guide"),
+            InlineKeyboardButton(copy.roadmap_button, callback_data="menu:roadmap"),
+        ],
+    ])
 
 
 def welcome(language: str) -> str:
@@ -76,6 +73,16 @@ def help_text(language: str) -> str:
         f"/help — {copy.help_description}",
         f"/settings — {copy.settings_description}",
     ))
+
+
+def roadmap_text(language: str) -> str:
+    copy = COPY[language]
+    labels = SECTION_LABELS[language]
+    groups = [
+        f"<b>{escape(title)}</b>\n{escape(', '.join(labels[section] for section in sections))}"
+        for title, sections in zip(copy.roadmap_groups, ROADMAP_GROUPS)
+    ]
+    return "\n\n".join([f"<b>{escape(copy.roadmap_button)}</b>", escape(copy.roadmap_intro), *groups])
 
 
 def private_menu_message(query: CallbackQuery) -> Message | None:
@@ -281,9 +288,11 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     if section == "help":
         text = escape(help_text(language))
-    elif section in SECTION_LABELS[language]:
-        title = SECTION_LABELS[language][section]
-        text = f"<b>{escape(title)}</b>\n\n{escape(COPY[language].coming_soon)}"
+    elif section == "guide":
+        copy = COPY[language]
+        text = f"<b>{escape(copy.guide_button)}</b>\n\n{escape(copy.guide)}"
+    elif section == "roadmap" or section in ROADMAP_SECTIONS:
+        text = roadmap_text(language)
     else:
         return
     await render_menu(query, message, text, InlineKeyboardMarkup([back_row(language)]))

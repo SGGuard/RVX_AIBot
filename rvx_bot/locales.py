@@ -9,11 +9,14 @@ class Copy:
     help_description: str
     settings_description: str
     settings_button: str
-    help_button: str
+    guide_button: str
+    roadmap_button: str
     back_button: str
     language_prompt: str
     language_saved: str
-    coming_soon: str
+    guide: str
+    roadmap_intro: str
+    roadmap_groups: tuple[str, str, str]
 
 
 LANGUAGE_NAMES = {"ru": "Русский", "uk": "Українська", "en": "English"}
@@ -24,7 +27,7 @@ COPY = {
         welcome_title="RVX | Криптоассистент",
         welcome=(
             "Разбирайся в криптовалютах, финансах и технологиях без лишнего шума.\n\n"
-            "📰 Отправь новость, ссылку или скриншот, чтобы получить понятный разбор.\n"
+            "📰 Для начала отправь сюда новость, ссылку или скриншот, чтобы получить понятный разбор.\n"
             "🔖 Сохраняй интересные материалы в закладки.\n\n"
             "Выбери нужный раздел в меню ниже."
         ),
@@ -32,17 +35,29 @@ COPY = {
         help_description="Показать список команд",
         settings_description="Изменить язык",
         settings_button="⚙️ Настройки",
-        help_button="❔ Справка",
+        guide_button="📖 Как пользоваться",
+        roadmap_button="🚧 В разработке",
         back_button="⬅️ Назад",
         language_prompt="🌐 Выбери язык общения:",
         language_saved="✅ Язык сохранён.",
-        coming_soon="Скоро. Этот раздел ещё в разработке.",
+        guide=(
+            "📰 Отправь текст новости, пересланный пост, фото или публичную ссылку прямо в чат.\n"
+            "📊 Получи объяснение и оценку влияния на криптовалюты и фондовый рынок.\n"
+            "🔖 Сохрани полезный разбор в закладках.\n"
+            "🎓 Задай вопрос о криптовалютах или финансах и получи простое объяснение.\n\n"
+            "Пример новости: «Инфляция в США замедлилась».\n"
+            "Пример разбора: ожидания снижения ставок могут косвенно повлиять на акции и криптовалюты. "
+            "Заранее предсказать цены нельзя.\n\n"
+            "Не все ссылки доступны для чтения. Максимум две ссылки на сообщение."
+        ),
+        roadmap_intro="Эти функции запланированы и пока недоступны.",
+        roadmap_groups=("Обучение", "Инструменты", "Личный кабинет"),
     ),
     "uk": Copy(
         welcome_title="RVX | Криптоасистент",
         welcome=(
             "Розбирайся в криптовалютах, фінансах і технологіях без зайвого шуму.\n\n"
-            "📰 Надішли новину, посилання або знімок екрана й отримай зрозумілий розбір.\n"
+            "📰 Для початку надішли сюди новину, посилання або знімок екрана й отримай зрозумілий розбір.\n"
             "🔖 Зберігай цікаві матеріали в закладках.\n\n"
             "Вибери потрібний розділ у меню нижче."
         ),
@@ -50,17 +65,29 @@ COPY = {
         help_description="Показати список команд",
         settings_description="Змінити мову",
         settings_button="⚙️ Налаштування",
-        help_button="❔ Довідка",
+        guide_button="📖 Як користуватися",
+        roadmap_button="🚧 У розробці",
         back_button="⬅️ Назад",
         language_prompt="🌐 Вибери мову спілкування:",
         language_saved="✅ Мову збережено.",
-        coming_soon="Незабаром. Цей розділ ще в розробці.",
+        guide=(
+            "📰 Надішли текст новини, пересланий допис, фото або публічне посилання прямо в чат.\n"
+            "📊 Отримай пояснення й оцінку впливу на криптовалюти та фондовий ринок.\n"
+            "🔖 Збережи корисний розбір у закладках.\n"
+            "🎓 Запитай про криптовалюти чи фінанси й отримай просте пояснення.\n\n"
+            "Приклад новини: «Інфляція у США сповільнилася».\n"
+            "Приклад розбору: очікування зниження ставок можуть опосередковано вплинути на акції та криптовалюти. "
+            "Заздалегідь передбачити ціни неможливо.\n\n"
+            "Не всі посилання доступні для читання. Максимум два посилання на повідомлення."
+        ),
+        roadmap_intro="Ці функції заплановані й поки недоступні.",
+        roadmap_groups=("Навчання", "Інструменти", "Особистий кабінет"),
     ),
     "en": Copy(
         welcome_title="RVX | Crypto Assistant",
         welcome=(
             "Make sense of crypto, finance, and technology without the noise.\n\n"
-            "📰 Send a news item, link, or screenshot for a plain-language breakdown.\n"
+            "📰 Start by sending a news item, link, or screenshot here for a plain-language breakdown.\n"
             "🔖 Bookmark anything you want to revisit.\n\n"
             "Choose a section from the menu below."
         ),
@@ -68,24 +95,33 @@ COPY = {
         help_description="Show available commands",
         settings_description="Change your language",
         settings_button="⚙️ Settings",
-        help_button="❔ Help",
+        guide_button="📖 How to use RVX",
+        roadmap_button="🚧 In development",
         back_button="⬅️ Back",
         language_prompt="🌐 Choose your language:",
         language_saved="✅ Language saved.",
-        coming_soon="Coming soon. This section is still in development.",
+        guide=(
+            "📰 Send a news article, forwarded post, photo, or public link right in this chat.\n"
+            "📊 Get a plain-language explanation and an assessment of the impact on crypto and stock markets.\n"
+            "🔖 Save useful explanations to your bookmarks.\n"
+            "🎓 Ask a question about crypto or finance for a simple explanation.\n\n"
+            "Example headline: “U.S. inflation slows.”\n"
+            "Example analysis: expectations of lower interest rates could indirectly affect stocks and crypto. "
+            "Future prices remain uncertain.\n\n"
+            "Some links are unavailable to read. Send up to two links per message."
+        ),
+        roadmap_intro="These features are planned and aren’t available yet.",
+        roadmap_groups=("Learning", "Tools", "Your account"),
     ),
 }
 
 
-# Sections from the legacy main menu. These labels do not activate old features.
-SECTION_ROWS = (
-    ("lessons", "courses"),
-    ("profile", "quests"),
-    ("stats", "leaderboard"),
-    ("resources", "bookmarks"),
-    ("calculator", "airdrops"),
-    ("activities", "history"),
+ROADMAP_GROUPS = (
+    ("lessons", "courses", "quests", "resources"),
+    ("calculator", "airdrops", "activities"),
+    ("profile", "stats", "leaderboard", "history"),
 )
+ROADMAP_SECTIONS = frozenset(section for group in ROADMAP_GROUPS for section in group)
 
 SECTION_LABELS = {
     "ru": {
