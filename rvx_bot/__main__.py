@@ -1,10 +1,13 @@
 import logging
 
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram import BotCommand, Update
+from telegram.error import TelegramError
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
 
 from .config import ConfigurationError, Settings
-from .handlers import help_command, start
+from .handlers import help_command, language_callback, settings_command, start
+from .language_store import LanguageStore
+from .locales import COPY, DEFAULT_LANGUAGE
 
 logger = logging.getLogger("rvx_bot")
 
@@ -13,10 +16,34 @@ async def log_update_error(update: object, context: ContextTypes.DEFAULT_TYPE) -
     logger.error("Telegram handler failed (%s)", type(context.error).__name__)
 
 
+async def register_commands(application: Application) -> None:
+    for language, copy in COPY.items():
+        commands = [
+            BotCommand("start", copy.start_description),
+            BotCommand("help", copy.help_description),
+            BotCommand("settings", copy.settings_description),
+        ]
+        try:
+            await application.bot.set_my_commands(
+                commands, language_code=None if language == DEFAULT_LANGUAGE else language
+            )
+        except TelegramError as error:
+            logger.warning("Could not update Telegram commands (%s)", type(error).__name__)
+
+
 def build_application(settings: Settings) -> Application:
-    application = Application.builder().token(settings.telegram_token).build()
+    store = LanguageStore(settings.language_db)
+    store.initialize()
+    application = (
+        Application.builder().token(settings.telegram_token).post_init(register_commands).build()
+    )
+    application.bot_data["language_store"] = store
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
+    application.add_handler(CommandHandler("settings", settings_command, filters.ChatType.PRIVATE))
+    application.add_handler(CallbackQueryHandler(
+        language_callback, pattern=r"^language:(?:open|ru|uk|en)$"
+    ))
     application.add_error_handler(log_update_error)
     return application
 
@@ -32,7 +59,7 @@ def main() -> int:
         application = build_application(settings)
         logger.info("Starting Telegram polling.")
         application.run_polling(
-            allowed_updates=[Update.MESSAGE],
+            allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY],
             bootstrap_retries=0,
         )
     except ConfigurationError as error:

@@ -1,14 +1,90 @@
-from telegram import Update
+import asyncio
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
+from telegram.constants import ChatType
 from telegram.ext import ContextTypes
+
+from .language_store import LanguageStore
+from .locales import COPY, LANGUAGE_NAMES, language_from_telegram
+
+
+def language_store(context: ContextTypes.DEFAULT_TYPE) -> LanguageStore:
+    return context.bot_data["language_store"]
+
+
+async def user_language(user: User | None, context: ContextTypes.DEFAULT_TYPE) -> str:
+    if user is None:
+        return language_from_telegram(None)
+    saved = await asyncio.to_thread(language_store(context).get, user.id)
+    return saved or language_from_telegram(user.language_code)
+
+
+def language_keyboard(active: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(
+            f"✓ {name}" if code == active else name,
+            callback_data=f"language:{code}",
+        )]
+        for code, name in LANGUAGE_NAMES.items()
+    ])
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_message is not None:
-        await update.effective_message.reply_text("Привет! Я RVX Bot. Список команд: /help")
+    message = update.effective_message
+    if message is None:
+        return
+    copy = COPY[await user_language(update.effective_user, context)]
+    keyboard = None
+    if message.chat.type == ChatType.PRIVATE:
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton(copy.settings_button, callback_data="language:open")]
+        ])
+    await message.reply_text(copy.welcome, reply_markup=keyboard)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message is not None:
+        copy = COPY[await user_language(update.effective_user, context)]
+        await update.effective_message.reply_text("\n".join((
+            f"/start — {copy.start_description}",
+            f"/help — {copy.help_description}",
+            f"/settings — {copy.settings_description}",
+        )))
+
+
+async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_message is not None:
+        language = await user_language(update.effective_user, context)
         await update.effective_message.reply_text(
-            "/start — начать работу\n/help — показать список команд"
+            COPY[language].language_prompt, reply_markup=language_keyboard(language)
         )
+
+
+async def language_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None:
+        return
+    await query.answer()
+    message = query.message
+    if (
+        not isinstance(message, Message)
+        or message.chat.type != ChatType.PRIVATE
+        or message.chat.id != query.from_user.id
+        or not isinstance(query.data, str)
+    ):
+        return
+
+    code = query.data.removeprefix("language:")
+    if code == "open":
+        language = await user_language(query.from_user, context)
+        text = COPY[language].language_prompt
+    elif code in COPY:
+        language = code
+        await asyncio.to_thread(language_store(context).set, query.from_user.id, language)
+        text = COPY[language].language_saved
+    else:
+        return
+
+    keyboard = language_keyboard(language)
+    if message.text != text or message.reply_markup != keyboard:
+        await query.edit_message_text(text, reply_markup=keyboard)
