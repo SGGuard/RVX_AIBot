@@ -166,7 +166,10 @@ class NewsCopy:
     unavailable: str
     no_readable_source: str
     image_skipped: str
-    headings: tuple[str, str, str]
+    headings: tuple[str, str, str, str]
+    market_labels: tuple[str, str]
+    market_relations: dict[str, str]
+    trade_note: str
 
 
 NEWS_COPY = {
@@ -183,7 +186,10 @@ NEWS_COPY = {
         "Сейчас не удалось разобрать сообщение. Пришли его ещё раз чуть позже.",
         "Не удалось прочитать текст или фото. Пришли текст новости или обычное фото.",
         "Не все изображения удалось учесть в разборе.",
-        ("Что произошло", "Почему это важно", "Чего пока не знаем"),
+        ("Что произошло", "Почему это важно", "Чего пока не знаем", "Влияние на рынки"),
+        ("Криптовалюты", "Фондовый рынок и индексы"),
+        {"direct": "прямое", "indirect": "косвенное", "not_established": "связь не установлена"},
+        "Это разбор идеи автора поста. RVX не даёт торгового сигнала.",
     ),
     "uk": NewsCopy(
         "Надішли текст, фото, публічне посилання або пересланий допис. Розбір почнеться автоматично.",
@@ -198,7 +204,10 @@ NEWS_COPY = {
         "Зараз не вдалося розібрати повідомлення. Надішли його ще раз трохи пізніше.",
         "Не вдалося прочитати текст чи фото. Надішли текст новини або звичайне фото.",
         "Не всі зображення вдалося врахувати в розборі.",
-        ("Що сталося", "Чому це важливо", "Чого поки не знаємо"),
+        ("Що сталося", "Чому це важливо", "Чого поки не знаємо", "Вплив на ринки"),
+        ("Криптовалюти", "Фондовий ринок та індекси"),
+        {"direct": "прямий", "indirect": "непрямий", "not_established": "зв’язок не встановлено"},
+        "Це розбір ідеї автора допису. RVX не дає торгового сигналу.",
     ),
     "en": NewsCopy(
         "Send text, a photo, a public link or a forwarded post. The explanation starts automatically.",
@@ -213,6 +222,9 @@ NEWS_COPY = {
         "I couldn’t explain that message right now. Send it again in a moment.",
         "I couldn’t read any text or photo. Send the article text or a regular photo.",
         "Some images couldn’t be included in this explanation.",
-        ("What happened", "Why it matters", "What we don’t know yet"),
+        ("What happened", "Why it matters", "What we don’t know yet", "Market impact"),
+        ("Crypto", "Stocks and indices"),
+        {"direct": "direct", "indirect": "indirect", "not_established": "no link established"},
+        "This explains the author’s idea. RVX is not issuing a trading signal.",
     ),
 }

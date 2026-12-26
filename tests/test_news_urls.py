@@ -89,6 +89,32 @@ class NewsBudgetTests(unittest.TestCase):
 
 
 class GeminiLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_structured_news_requires_two_valid_market_assessments(self):
+        news = {"kind": "news", "happened": "Event", "matters": "Context", "unknown": "Details"}
+        absent = {"relation": "not_established", "mechanism": "Unsupported speculation"}
+        payloads = [
+            {**news, "crypto": absent},
+            {**news, "crypto": {"relation": "certain", "mechanism": "Claim"}, "stocks": absent},
+            {**news, "crypto": {"relation": "direct", "mechanism": ""}, "stocks": absent},
+            {**news, "crypto": absent, "stocks": absent},
+        ]
+        responses = iter(payloads)
+
+        def respond(request):
+            return httpx.Response(200, json={"candidates": [{
+                "finishReason": "STOP", "content": {"parts": [{"text": json.dumps(next(responses))}]},
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            explainer = GeminiNewsExplainer(client)
+            for _ in payloads[:-1]:
+                with self.assertRaisesRegex(NewsUnavailable, "^invalid_response$"):
+                    await explainer.explain("News", "English")
+            result = await explainer.explain("News", "English")
+
+        self.assertEqual(result.explanation.crypto.mechanism, "")
+        self.assertEqual(result.explanation.stocks.mechanism, "")
+
     async def test_unread_sources_discard_first_output_and_fall_back_without_tools(self):
         requests = []
 
@@ -96,6 +122,11 @@ class GeminiLinkTests(unittest.IsolatedAsyncioTestCase):
             requests.append((json.loads(request.content), request.extensions["timeout"]["read"]))
             fake = not bool(requests[-1][0].get("tools"))
             payload = dict.fromkeys(("happened", "matters", "unknown"), "text only" if fake else "unverified page")
+            payload.update(
+                kind="news",
+                crypto={"relation": "not_established", "mechanism": ""},
+                stocks={"relation": "not_established", "mechanism": ""},
+            )
             return httpx.Response(200, json={"candidates": [{
                 "finishReason": "STOP", "content": {"parts": [{"text": json.dumps(payload)}]},
             }]})
