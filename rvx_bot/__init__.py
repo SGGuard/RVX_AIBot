@@ -1,0 +1,1 @@
+"""Minimal RVX Telegram bot."""
