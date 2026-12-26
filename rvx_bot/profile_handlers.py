@@ -8,6 +8,8 @@ from telegram.ext import ContextTypes
 from .handlers import back_row, end_calculator, private_menu_message, render_menu, user_language
 from .lesson_handlers import LESSON_VIEW, MODULES
 from .locales import COPY, LANGUAGE_NAMES, SECTION_LABELS
+from .practice import EXERCISES
+from .practice_handlers import PRACTICE_COPY
 
 
 @dataclass(frozen=True)
@@ -46,10 +48,11 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     end_calculator(context)
     if context.user_data is not None:
         context.user_data.pop(LESSON_VIEW, None)
-    language, answers, bookmark_count = await asyncio.gather(
+    language, answers, bookmark_count, completed_exercises = await asyncio.gather(
         user_language(user, context),
         asyncio.to_thread(context.bot_data["lesson_store"].answers, user.id),
         asyncio.to_thread(context.bot_data["bookmark_store"].count, user.id),
+        asyncio.to_thread(context.bot_data["practice_store"].completed, user.id),
     )
     copy = PROFILE_COPY[language]
     labels = SECTION_LABELS[language]
@@ -69,6 +72,7 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         *(f"{title} · {done}/{total}" for title, done, total in modules),
         f"{copy.modules}: {modules_done}/{len(modules)}",
         "",
+        f"{PRACTICE_COPY[language].progress}: {len(completed_exercises.intersection(EXERCISES))}/{len(EXERCISES)}",
         f"{copy.bookmarks}: {bookmark_count}",
     ]
     text = f"<b>👤 {escape(labels['profile'])}</b>\n\n" + escape("\n".join(lines))

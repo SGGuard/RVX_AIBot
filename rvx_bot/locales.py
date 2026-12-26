@@ -117,7 +117,7 @@ COPY = {
 
 
 ROADMAP_GROUPS = (
-    ("courses", "quests", "resources"),
+    ("courses", "resources"),
     ("airdrops", "activities"),
     ("stats", "leaderboard", "history"),
 )
@@ -142,7 +142,7 @@ SECTION_LABELS = {
     },
     "en": {
         "lessons": "Lessons", "courses": "Courses",
-        "profile": "Profile", "quests": "Quests",
+        "profile": "Profile", "quests": "Exercises",
         "stats": "Stats", "leaderboard": "Leaderboard",
         "resources": "Resources", "bookmarks": "Bookmarks",
         "calculator": "Calculator", "airdrops": "Airdrops",
