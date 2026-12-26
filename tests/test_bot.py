@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import httpx
 from telegram import Update
+from telegram.error import TimedOut
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
@@ -273,6 +274,57 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await application.stop()
 
         self.assertEqual(replies, [(43, "sendPhoto"), (42, "sendMessage"), (42, "sendPhoto")])
+
+    async def test_start_falls_back_after_completed_news_and_keeps_navigation(self):
+        application, request, _ = self.application()
+        analyzed = asyncio.Queue()
+        calls = []
+        original_request = request.do_request
+        photo_failures = iter((True, True, False))
+
+        def gemini(call):
+            calls.append(json.loads(call.content)["contents"][0]["parts"][0]["text"])
+            return gemini_response("Событие", "Контекст", "Детали")
+
+        async def telegram(url, method, request_data=None, **timeouts):
+            endpoint = url.rsplit("/", 1)[-1]
+            if endpoint == "sendPhoto" and next(photo_failures):
+                raise TimedOut()
+            response = await original_request(url, method, request_data, **timeouts)
+            if endpoint == "sendMessage" and "Событие" in request_data.parameters["text"]:
+                analyzed.put_nowait(None)
+            return response
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            with patch.object(request, "do_request", side_effect=telegram):
+                await application.start()
+                try:
+                    for batch in (("Новость 1",), ("Новость 2", "Новость 3")):
+                        for article in batch:
+                            await self.message(application, article)
+                        for _ in batch:
+                            await asyncio.wait_for(analyzed.get(), timeout=2)
+                        await self.command(application, "/start")
+                        self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+                        self.assertEqual(
+                            request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                            "language:open",
+                        )
+                    await self.command(application, "/help")
+                    self.assertIn("/settings", request.replies[-1]["text"])
+                    await self.command(application, "/start")
+                    self.assertIn(COPY["ru"].welcome, request.replies[-1]["caption"])
+                    await self.command(application, "/settings")
+                    await self.callback(application, "menu:back")
+                    self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+                    await self.callback(application, "menu:bookmarks")
+                    await self.callback(application, "menu:back")
+                    self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+                    await self.command(application, "/unknown")
+                finally:
+                    await application.stop()
+        self.assertEqual(calls, ["Новость 1", "Новость 2", "Новость 3"])
 
     async def test_profile_languages_and_unsupported_locale(self):
         application, request, _ = self.application()

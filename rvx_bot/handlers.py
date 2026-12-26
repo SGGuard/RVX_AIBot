@@ -1,16 +1,19 @@
 import asyncio
+import logging
 from html import escape
 from pathlib import Path
 
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
 from telegram.constants import ChatType, ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
 from .language_store import LanguageStore
 from .locales import COPY, LANGUAGE_NAMES, SECTION_LABELS, SECTION_ROWS, language_from_telegram
 
 WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
+WELCOME_PHOTO_TIMEOUT = 6
+logger = logging.getLogger("rvx_bot")
 
 
 def language_store(context: ContextTypes.DEFAULT_TYPE) -> LanguageStore:
@@ -105,18 +108,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     keyboard = main_keyboard(language) if message.chat.type == ChatType.PRIVATE else None
     caption = welcome(language)
     try:
-        photo = WELCOME_IMAGE.open("rb")
-    except OSError:
+        with WELCOME_IMAGE.open("rb") as photo:
+            await asyncio.wait_for(
+                message.reply_photo(
+                    photo, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                    write_timeout=WELCOME_PHOTO_TIMEOUT,
+                ),
+                timeout=WELCOME_PHOTO_TIMEOUT,
+            )
+    except (OSError, NetworkError, asyncio.TimeoutError) as error:
+        logger.info("Telegram start photo unavailable (%s); sending text.", type(error).__name__)
         await message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
-        return
-    with photo:
-        await message.reply_photo(
-            photo,
-            caption=caption,
-            parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
-            write_timeout=30,
-        )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
