@@ -7,6 +7,7 @@ from telegram import Document, LinkPreviewOptions, Message, PhotoSize, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from .bookmark_handlers import save_keyboard
 from .handlers import user_language
 from .locales import NEWS_COPY, NewsCopy
 from .news import NEWS_INPUT_LIMIT, GeminiNewsExplainer, NewsImage, NewsUnavailable
@@ -159,6 +160,7 @@ async def explain_news(
         paragraphs.append("\n".join((copy.read_sources, *result.sources)))
     await message.reply_text(
         "\n\n".join([*paragraphs, *notes]),
+        reply_markup=save_keyboard(language),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 

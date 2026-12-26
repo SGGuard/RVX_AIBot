@@ -111,6 +111,38 @@ SECTION_LABELS = {
 }
 
 
+@dataclass(frozen=True)
+class BookmarkCopy:
+    save: str
+    saved: str
+    already_saved: str
+    empty: str
+    page: str
+    saved_at: str
+    delete: str
+    deleted: str
+    missing: str
+
+
+BOOKMARK_COPY = {
+    "ru": BookmarkCopy(
+        "🔖 Сохранить", "Разбор сохранён.", "Этот разбор уже сохранён.",
+        "Закладок пока нет.", "Страница {current} из {total}", "Сохранено {date}",
+        "🗑 Удалить", "Закладка удалена.", "Эта закладка или кнопка уже недоступна.",
+    ),
+    "uk": BookmarkCopy(
+        "🔖 Зберегти", "Розбір збережено.", "Цей розбір уже збережено.",
+        "Закладок поки немає.", "Сторінка {current} з {total}", "Збережено {date}",
+        "🗑 Видалити", "Закладку видалено.", "Ця закладка або кнопка вже недоступна.",
+    ),
+    "en": BookmarkCopy(
+        "🔖 Save", "Explanation saved.", "This explanation is already saved.",
+        "No bookmarks yet.", "Page {current} of {total}", "Saved {date}",
+        "🗑 Delete", "Bookmark deleted.", "This bookmark or button is no longer available.",
+    ),
+}
+
+
 def language_from_telegram(code: str | None) -> str:
     language = (code or "").strip().lower().replace("_", "-").split("-", 1)[0]
     return language if language in COPY else DEFAULT_LANGUAGE
