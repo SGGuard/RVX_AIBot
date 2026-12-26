@@ -117,7 +117,7 @@ COPY = {
 
 
 ROADMAP_GROUPS = (
-    ("courses", "resources"),
+    ("courses",),
     ("airdrops", "activities"),
     ("stats", "leaderboard", "history"),
 )

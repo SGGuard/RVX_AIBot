@@ -24,6 +24,7 @@ from .news_handlers import acknowledge_old_news_button, receive_news
 from .practice_handlers import PRACTICE_PATTERN, practice_callback
 from .practice_store import PracticeStore
 from .profile_handlers import profile_callback
+from .resource_handlers import RESOURCE_PATTERN, resource_callback
 from .welcome_photo import WelcomePhoto
 
 logger = logging.getLogger("rvx_bot")
@@ -105,6 +106,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(lessons_callback, pattern=LESSON_PATTERN))
     application.add_handler(CallbackQueryHandler(practice_callback, pattern=PRACTICE_PATTERN))
     application.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^menu:profile$"))
+    application.add_handler(CallbackQueryHandler(resource_callback, pattern=RESOURCE_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
