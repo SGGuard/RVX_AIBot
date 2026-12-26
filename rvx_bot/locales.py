@@ -119,7 +119,7 @@ COPY = {
 ROADMAP_GROUPS = (
     ("courses", "quests", "resources"),
     ("airdrops", "activities"),
-    ("profile", "stats", "leaderboard", "history"),
+    ("stats", "leaderboard", "history"),
 )
 ROADMAP_SECTIONS = frozenset(section for group in ROADMAP_GROUPS for section in group)
 

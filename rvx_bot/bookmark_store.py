@@ -55,12 +55,20 @@ class BookmarkStore:
             )
             return result.rowcount == 1
 
+    @staticmethod
+    def _count(connection: sqlite3.Connection, user_id: int) -> int:
+        return connection.execute(
+            "SELECT COUNT(*) FROM news_bookmarks WHERE user_id = ?", (user_id,),
+        ).fetchone()[0]
+
+    def count(self, user_id: int) -> int:
+        with self._connect() as connection:
+            return self._count(connection, user_id)
+
     def page(self, user_id: int, index: int) -> BookmarkPage:
         with self._connect() as connection, connection:
             connection.execute("BEGIN")
-            total = connection.execute(
-                "SELECT COUNT(*) FROM news_bookmarks WHERE user_id = ?", (user_id,),
-            ).fetchone()[0]
+            total = self._count(connection, user_id)
             count = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             index = max(0, min(index, count - 1))
             rows = connection.execute(

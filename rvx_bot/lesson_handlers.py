@@ -12,7 +12,7 @@ from .locales import COPY, SECTION_LABELS
 from .trading_lessons import TRADING_LESSONS
 
 
-LESSON_PATTERN = r"^(?:menu:lessons$|edu:)"
+LESSON_PATTERN = r"^(?:menu:(?:lessons|continue_learning)$|edu:)"
 LESSON_VIEW = "lesson_view"
 
 
@@ -73,6 +73,7 @@ MODULES = {
 @dataclass
 class LessonView:
     message_id: int
+    from_profile: bool = False
     token: str = field(default_factory=lambda: token_hex(6))
     screen: str = "modules"
     module_id: str = ""
@@ -101,7 +102,8 @@ async def _draw(
             )]
             for key, module in MODULES.items()
         ]
-        rows.append([view.button(back, "exit")])
+        button = InlineKeyboardButton(back, callback_data="menu:profile") if view.from_profile else view.button(back, "exit")
+        rows.append([button])
         await render_menu(query, message, text, InlineKeyboardMarkup(rows))
         return
 
@@ -158,11 +160,11 @@ async def lessons_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     store = context.bot_data["lesson_store"]
     user_id = query.from_user.id
     view = context.user_data.get(LESSON_VIEW)
-    if query.data == "menu:lessons":
+    if query.data in {"menu:lessons", "menu:continue_learning"}:
         end_calculator(context)
-        view = LessonView(message.message_id)
+        view = LessonView(message.message_id, from_profile=query.data == "menu:continue_learning")
         context.user_data[LESSON_VIEW] = view
-        action = "modules"
+        action = "continue" if view.from_profile else "modules"
     else:
         parts = query.data.split(":", 2)
         if view is None or len(parts) != 3 or parts[1] != view.token or view.message_id != message.message_id:
@@ -178,7 +180,20 @@ async def lessons_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     command, _, selection = action.partition(":")
     module = MODULES.get(view.module_id)
     lesson = module.lessons.get(view.lesson_id) if module is not None else None
-    if action == "modules" and view.screen in {"modules", "catalog"}:
+    if action == "continue" and view.screen == "modules":
+        answers = await asyncio.to_thread(store.answers, user_id)
+        unfinished = [
+            (module_id, lesson_id)
+            for module_id, entry in MODULES.items()
+            for lesson_id in entry.lessons
+            if not entry.completed(lesson_id, answers)
+        ]
+        if unfinished:
+            view.module_id, view.lesson_id = next(
+                (pair for pair in unfinished if answers.get(pair[1])), unfinished[0],
+            )
+            view.move("read")
+    elif action == "modules" and view.screen in {"modules", "catalog"}:
         answers = await asyncio.to_thread(store.answers, user_id)
         view.move("modules")
     elif command == "module" and view.screen == "modules" and selection in MODULES:
