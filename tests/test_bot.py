@@ -122,7 +122,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         return application, request, polling_request
 
     async def message(self, application, text, *, user_id=42, locale="ru", entities=None):
-        await application.process_update(Update.de_json({
+        await application.process_update(
+            self.message_update(application, text, user_id=user_id, locale=locale, entities=entities),
+        )
+
+    def message_update(self, application, text, *, user_id=42, locale="ru", entities=None):
+        return Update.de_json({
             "update_id": 1,
             "message": {
                 "message_id": 10,
@@ -132,7 +137,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 "text": text,
                 "entities": entities or [],
             },
-        }, application.bot))
+        }, application.bot)
 
     async def command(self, application, command, *, user_id=42, locale="ru"):
         await self.message(application, command, user_id=user_id, locale=locale, entities=[
@@ -229,6 +234,45 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(request.closed)
         self.assertTrue(polling_request.closed)
         self.assertFalse(application.running)
+
+    async def test_slow_reply_does_not_delay_start_in_another_chat(self):
+        application, request, _ = self.application()
+        first_reply_started = asyncio.Event()
+        release_first_reply = asyncio.Event()
+        other_chat_answered = asyncio.Event()
+        replies = []
+        original_request = request.do_request
+
+        async def slow_reply(url, method, request_data=None, **timeouts):
+            chat_id = request_data.parameters.get("chat_id") if request_data else None
+            endpoint = url.rsplit("/", 1)[-1]
+            if chat_id == 42 and endpoint == "sendMessage":
+                first_reply_started.set()
+                await release_first_reply.wait()
+            result = await original_request(url, method, request_data, **timeouts)
+            if chat_id in {42, 43}:
+                replies.append((chat_id, endpoint))
+            if chat_id == 43 and endpoint == "sendPhoto":
+                other_chat_answered.set()
+            return result
+
+        async with application:
+            with patch.object(request, "do_request", side_effect=slow_reply):
+                await application.start()
+                try:
+                    for chat_id, command in ((42, "/help"), (42, "/start"), (43, "/start")):
+                        update = self.message_update(application, command, user_id=chat_id, entities=[
+                            {"type": "bot_command", "offset": 0, "length": len(command)},
+                        ])
+                        await application.update_queue.put(update)
+                    await asyncio.wait_for(first_reply_started.wait(), timeout=2)
+                    await asyncio.wait_for(other_chat_answered.wait(), timeout=2)
+                    self.assertEqual(replies, [(43, "sendPhoto")])
+                finally:
+                    release_first_reply.set()
+                    await application.stop()
+
+        self.assertEqual(replies, [(43, "sendPhoto"), (42, "sendMessage"), (42, "sendPhoto")])
 
     async def test_profile_languages_and_unsupported_locale(self):
         application, request, _ = self.application()

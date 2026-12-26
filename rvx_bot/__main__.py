@@ -9,6 +9,7 @@ from telegram.ext import (
 
 from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
+from .chat_updates import ChatUpdateProcessor
 from .config import ConfigurationError, Settings
 from .handlers import help_command, language_callback, menu_callback, settings_command, start
 from .language_store import LanguageStore
@@ -59,7 +60,12 @@ def build_application(settings: Settings) -> Application:
             await explainer.client.aclose()
 
     application = (
-        Application.builder().token(settings.telegram_token).post_init(initialize).post_shutdown(close).build()
+        Application.builder()
+        .token(settings.telegram_token)
+        .concurrent_updates(ChatUpdateProcessor())
+        .post_init(initialize)
+        .post_shutdown(close)
+        .build()
     )
     application.bot_data["language_store"] = store
     application.bot_data["bookmark_store"] = bookmarks
