@@ -8,7 +8,7 @@ from telegram.ext import (
 )
 
 from .config import ConfigurationError, Settings
-from .handlers import help_command, language_callback, settings_command, start
+from .handlers import help_command, language_callback, menu_callback, settings_command, start
 from .language_store import LanguageStore
 from .locales import COPY, DEFAULT_LANGUAGE
 from .news import GeminiNewsExplainer
@@ -64,6 +64,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(
         language_callback, pattern=r"^language:(?:open|ru|uk|en)$"
     ))
+    application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE

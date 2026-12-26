@@ -8,8 +8,11 @@ class Copy:
     help_description: str
     settings_description: str
     settings_button: str
+    help_button: str
+    back_button: str
     language_prompt: str
     language_saved: str
+    coming_soon: str
 
 
 LANGUAGE_NAMES = {"ru": "Русский", "uk": "Українська", "en": "English"}
@@ -27,8 +30,11 @@ COPY = {
         help_description="Показать список команд",
         settings_description="Изменить язык",
         settings_button="⚙️ Настройки",
+        help_button="❔ Справка",
+        back_button="⬅️ Назад",
         language_prompt="🌐 Выбери язык общения:",
-        language_saved="✅ Язык сохранён. Используй /start, чтобы увидеть приветствие.",
+        language_saved="✅ Язык сохранён.",
+        coming_soon="Скоро. Этот раздел ещё в разработке.",
     ),
     "uk": Copy(
         welcome=(
@@ -41,8 +47,11 @@ COPY = {
         help_description="Показати список команд",
         settings_description="Змінити мову",
         settings_button="⚙️ Налаштування",
+        help_button="❔ Довідка",
+        back_button="⬅️ Назад",
         language_prompt="🌐 Вибери мову спілкування:",
-        language_saved="✅ Мову збережено. Скористайся /start, щоб побачити привітання.",
+        language_saved="✅ Мову збережено.",
+        coming_soon="Незабаром. Цей розділ ще в розробці.",
     ),
     "en": Copy(
         welcome=(
@@ -55,9 +64,50 @@ COPY = {
         help_description="Show available commands",
         settings_description="Change your language",
         settings_button="⚙️ Settings",
+        help_button="❔ Help",
+        back_button="⬅️ Back",
         language_prompt="🌐 Choose your language:",
-        language_saved="✅ Language saved. Use /start to see the welcome message.",
+        language_saved="✅ Language saved.",
+        coming_soon="Coming soon. This section is still in development.",
     ),
+}
+
+
+# Sections from the legacy main menu. These labels do not activate old features.
+SECTION_ROWS = (
+    ("lessons", "courses"),
+    ("profile", "quests"),
+    ("stats", "leaderboard"),
+    ("resources", "bookmarks"),
+    ("calculator", "airdrops"),
+    ("activities", "history"),
+)
+
+SECTION_LABELS = {
+    "ru": {
+        "lessons": "Уроки", "courses": "Курсы",
+        "profile": "Профиль", "quests": "Задания",
+        "stats": "Статистика", "leaderboard": "Рейтинг",
+        "resources": "Ресурсы", "bookmarks": "Закладки",
+        "calculator": "Калькулятор", "airdrops": "Аирдропы",
+        "activities": "Активности", "history": "История",
+    },
+    "uk": {
+        "lessons": "Уроки", "courses": "Курси",
+        "profile": "Профіль", "quests": "Завдання",
+        "stats": "Статистика", "leaderboard": "Рейтинг",
+        "resources": "Ресурси", "bookmarks": "Закладки",
+        "calculator": "Калькулятор", "airdrops": "Аірдропи",
+        "activities": "Активності", "history": "Історія",
+    },
+    "en": {
+        "lessons": "Lessons", "courses": "Courses",
+        "profile": "Profile", "quests": "Quests",
+        "stats": "Stats", "leaderboard": "Leaderboard",
+        "resources": "Resources", "bookmarks": "Bookmarks",
+        "calculator": "Calculator", "airdrops": "Airdrops",
+        "activities": "Activities", "history": "History",
+    },
 }
 
 

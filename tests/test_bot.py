@@ -14,7 +14,7 @@ from telegram.request import BaseRequest
 
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
-from rvx_bot.locales import COPY, LANGUAGE_NAMES, NEWS_COPY
+from rvx_bot.locales import COPY, LANGUAGE_NAMES, NEWS_COPY, SECTION_LABELS, SECTION_ROWS
 from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsExplainer
 
 TEST_PHOTO = b"\xff\xd8\xffoffline-test"
@@ -49,7 +49,7 @@ class TelegramStub(BaseRequest):
         self.endpoints.append(endpoint)
         if endpoint == "getMe":
             result = {"id": 1, "is_bot": True, "first_name": "RVX", "username": "rvx_testbot"}
-        elif endpoint in {"sendMessage", "editMessageText", "sendPhoto"}:
+        elif endpoint in {"sendMessage", "editMessageText", "sendPhoto", "editMessageCaption"}:
             self.replies.append(request_data.parameters)
             result = {
                 "message_id": 10,
@@ -58,6 +58,7 @@ class TelegramStub(BaseRequest):
             }
             if endpoint == "sendPhoto":
                 self.photos.append(request_data.multipart_data["photo"][1])
+            if endpoint in {"sendPhoto", "editMessageCaption"}:
                 result["caption"] = self.replies[-1]["caption"]
                 result["photo"] = [{"file_id": "test", "file_unique_id": "test", "width": 1, "height": 1}]
             else:
@@ -201,10 +202,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(len(keyboard), 1)
+        self.assertEqual(len(keyboard), 1 + len(SECTION_ROWS))
         self.assertEqual(keyboard[0][0], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
+        self.assertEqual(keyboard[0][1]["callback_data"], "menu:help")
         self.assertIn("/settings", request.replies[1]["text"])
         self.assertCountEqual(request.command_languages, ["ru", "uk", None])
         self.assertTrue(request.closed)
@@ -220,19 +222,24 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await self.command(application, "/start", locale=locale)
                     self.assertIn(COPY[expected].welcome, request.replies[-1]["caption"])
 
-    async def test_settings_button_on_photo_sends_a_separate_language_menu(self):
+    async def test_settings_button_and_back_edit_the_same_photo_in_the_new_language(self):
         application, request, _ = self.application()
         async with application:
             await self.command(application, "/start")
             await self.callback(application, "language:open", from_photo=True)
             self.assertEqual(len(request.photos), 1)
-            self.assertEqual(request.endpoints[-2:], ["answerCallbackQuery", "sendMessage"])
+            self.assertEqual(request.endpoints[-2:], ["answerCallbackQuery", "editMessageCaption"])
             menu = request.replies[-1]
-            self.assertEqual(menu["text"], COPY["ru"].language_prompt)
-            self.assertEqual(len(menu["reply_markup"]["inline_keyboard"]), 3)
-            await self.callback(application, "language:uk")
-            await self.command(application, "/start")
+            self.assertEqual(menu["caption"], COPY["ru"].language_prompt)
+            self.assertEqual(len(menu["reply_markup"]["inline_keyboard"]), 4)
+            await self.callback(application, "language:uk", from_photo=True)
+            self.assertEqual(request.replies[-1]["caption"], COPY["uk"].language_saved)
+            self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"][-1][0]["text"], (
+                COPY["uk"].back_button
+            ))
+            await self.callback(application, "menu:back", from_photo=True)
             self.assertIn(COPY["uk"].welcome, request.replies[-1]["caption"])
+            self.assertEqual(len(request.photos), 1)
 
     async def test_start_falls_back_to_text_when_logo_is_unavailable(self):
         application, request, _ = self.application()
@@ -249,7 +256,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.command(application, "/settings")
             self.assertEqual(request.replies[-1]["text"], COPY["ru"].language_prompt)
             keyboard = request.replies[-1]["reply_markup"]["inline_keyboard"]
-            self.assertEqual([row[0]["text"] for row in keyboard], ["✓ Русский", "Українська", "English"])
+            self.assertEqual([row[0]["text"] for row in keyboard], [
+                "✓ Русский", "Українська", "English", COPY["ru"].back_button,
+            ])
             await self.callback(application, "language:open")
             self.assertEqual(request.replies[-1]["text"], COPY["ru"].language_prompt)
             await self.callback(application, "language:uk")
@@ -268,6 +277,45 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.callback(restarted, "language:en")
             await self.command(restarted, "/start")
             self.assertIn(COPY["en"].welcome, request.replies[-1]["caption"])
+
+    async def test_all_placeholder_buttons_and_back_are_localized(self):
+        sections = [section for row in SECTION_ROWS for section in row]
+        application, request, _ = self.application()
+        async with application:
+            for language in ("ru", "uk", "en"):
+                with self.subTest(language=language):
+                    self.assertCountEqual(SECTION_LABELS[language], sections)
+                    await self.callback(application, f"language:{language}")
+                    await self.command(application, "/start")
+                    keyboard = request.replies[-1]["reply_markup"]["inline_keyboard"]
+                    self.assertEqual(
+                        [button["callback_data"] for row in keyboard[1:] for button in row],
+                        [f"menu:{section}" for section in sections],
+                    )
+                    for section in sections:
+                        await self.callback(application, f"menu:{section}", from_photo=True)
+                        response = request.replies[-1]
+                        self.assertIn(SECTION_LABELS[language][section], response["caption"])
+                        self.assertIn(COPY[language].coming_soon, response["caption"])
+                        self.assertEqual(response["reply_markup"]["inline_keyboard"], [[{
+                            "text": COPY[language].back_button, "callback_data": "menu:back",
+                        }]])
+                    await self.callback(application, "menu:back", from_photo=True)
+                    self.assertIn(COPY[language].welcome, request.replies[-1]["caption"])
+                    await self.callback(application, "menu:help", from_photo=True)
+                    self.assertIn(COPY[language].help_description, request.replies[-1]["caption"])
+
+    async def test_settings_command_back_keeps_text_fallback_and_restores_main_menu(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.command(application, "/settings")
+            await self.callback(application, "menu:back")
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+            self.assertEqual(request.endpoints[-1], "editMessageText")
+            self.assertEqual(
+                request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                "language:open",
+            )
 
     async def test_handler_error_logs_only_exception_type(self):
         context = type("Context", (), {"error": RuntimeError("private payload")})()
