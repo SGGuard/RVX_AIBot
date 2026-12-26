@@ -5,7 +5,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from telegram import Update
@@ -15,7 +15,7 @@ from telegram.request import BaseRequest
 
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
-from rvx_bot.locales import BOOKMARK_COPY, COPY, LANGUAGE_NAMES, NEWS_COPY, SECTION_LABELS, SECTION_ROWS
+from rvx_bot.locales import BOOKMARK_COPY, COPY, LANGUAGE_NAMES, NEWS_COPY, ROADMAP_GROUPS, SECTION_LABELS
 from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsExplainer
 
 TEST_PHOTO = b"\xff\xd8\xffoffline-test"
@@ -205,25 +205,25 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def callback(
         self, application, data, *, user_id=42, chat_id=42, from_photo=False,
-        displayed=None, message_id=10, author_id=1,
+        displayed=None, message_id=10, author_id=1, locale="ru",
     ):
         message = {
             "message_id": message_id, "date": 0, "chat": {"id": chat_id, "type": "private"},
             "from": {"id": author_id, "is_bot": author_id == 1, "first_name": "Sender"},
         }
         if from_photo:
-            message["caption"] = "RVX"
+            message["caption"] = displayed["caption"] if displayed else "RVX"
             message["photo"] = [{"file_id": "test", "file_unique_id": "test", "width": 1, "height": 1}]
         else:
             message["text"] = displayed["text"] if displayed else "Previous message"
-            if displayed and "reply_markup" in displayed:
-                message["reply_markup"] = displayed["reply_markup"]
+        if displayed and "reply_markup" in displayed:
+            message["reply_markup"] = displayed["reply_markup"]
         await application.process_update(Update.de_json({
             "update_id": 2,
             "callback_query": {
                 "id": "offline-click",
                 "chat_instance": "offline-chat",
-                "from": {"id": user_id, "is_bot": False, "first_name": "User", "language_code": "ru"},
+                "from": {"id": user_id, "is_bot": False, "first_name": "User", "language_code": locale},
                 "message": message,
                 "data": data,
             },
@@ -244,18 +244,18 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             request.replies[0]["caption"],
             "<b>RVX | Криптоассистент</b>\n\n"
             "Разбирайся в криптовалютах, финансах и технологиях без лишнего шума.\n\n"
-            "📰 Отправь новость, ссылку или скриншот, чтобы получить понятный разбор.\n"
+            "📰 Для начала отправь сюда новость, ссылку или скриншот, чтобы получить понятный разбор.\n"
             "🔖 Сохраняй интересные материалы в закладки.\n\n"
             "Выбери нужный раздел в меню ниже.",
         )
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(len(keyboard), 1 + len(SECTION_ROWS))
-        self.assertEqual(keyboard[0][0], {
+        self.assertEqual([len(row) for row in keyboard], [2, 2])
+        self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
-        self.assertEqual(keyboard[0][1]["callback_data"], "menu:help")
+        self.assertEqual(keyboard[0][0]["callback_data"], "menu:bookmarks")
         self.assertIn("/settings", request.replies[1]["text"])
         self.assertCountEqual(request.command_languages, ["ru", "uk", None])
         self.assertTrue(request.closed)
@@ -336,7 +336,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.command(application, "/start")
                         self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
                         self.assertEqual(
-                            request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                            request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
                             "language:open",
                         )
                     await self.command(application, "/help")
@@ -581,34 +581,93 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.command(restarted, "/start")
             self.assertIn(COPY["en"].welcome, request.replies[-1]["caption"])
 
-    async def test_all_placeholder_buttons_and_back_are_localized(self):
-        sections = [section for row in SECTION_ROWS for section in row]
+    async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
+        button_labels = {
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development"],
+        }
+        link_limits = {
+            "ru": "Максимум две ссылки на сообщение.",
+            "uk": "Максимум два посилання на повідомлення.",
+            "en": "Send up to two links per message.",
+        }
         application, request, _ = self.application()
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
         async with application:
-            for language in ("ru", "uk", "en"):
+            for user_id, language in enumerate(button_labels, start=50):
                 with self.subTest(language=language):
-                    self.assertCountEqual(SECTION_LABELS[language], sections)
-                    await self.callback(application, f"language:{language}")
-                    await self.command(application, "/start")
-                    keyboard = request.replies[-1]["reply_markup"]["inline_keyboard"]
+                    # Each locale starts with a new user and no onboarding state.
+                    await self.command(application, "/start", user_id=user_id, locale=language)
+                    welcome_card = request.replies[-1]
+                    self.assertIn(COPY[language].welcome, welcome_card["caption"])
+                    keyboard = welcome_card["reply_markup"]["inline_keyboard"]
+                    self.assertEqual([len(row) for row in keyboard], [2, 2])
+                    self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
-                        [button["callback_data"] for row in keyboard[1:] for button in row],
-                        [f"menu:{section}" for section in sections],
+                        [button["callback_data"] for row in keyboard for button in row],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap"],
                     )
-                    for section in sections:
-                        if section == "bookmarks":
-                            continue
-                        await self.callback(application, f"menu:{section}", from_photo=True)
+                    for section in ("guide", "roadmap", "guide"):
+                        await self.callback(
+                            application, f"menu:{section}", user_id=user_id, chat_id=user_id,
+                            from_photo=True, locale=language,
+                        )
                         response = request.replies[-1]
-                        self.assertIn(SECTION_LABELS[language][section], response["caption"])
-                        self.assertIn(COPY[language].coming_soon, response["caption"])
+                        caption = response["caption"]
+                        self.assertEqual(request.endpoints[-1], "editMessageCaption")
+                        self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
+                        if section == "guide":
+                            self.assertIn(COPY[language].guide, caption)
+                            self.assertIn(link_limits[language], caption)
+                            for icon in ("📰", "📊", "🔖", "🎓"):
+                                self.assertIn(icon, caption)
+                        else:
+                            self.assertIn(COPY[language].roadmap_intro, caption)
+                            for name, group in zip(COPY[language].roadmap_groups, ROADMAP_GROUPS):
+                                labels = ", ".join(SECTION_LABELS[language][item] for item in group)
+                                self.assertIn(f"<b>{name}</b>\n{labels}", caption)
                         self.assertEqual(response["reply_markup"]["inline_keyboard"], [[{
                             "text": COPY[language].back_button, "callback_data": "menu:back",
                         }]])
-                    await self.callback(application, "menu:back", from_photo=True)
-                    self.assertIn(COPY[language].welcome, request.replies[-1]["caption"])
-                    await self.callback(application, "menu:help", from_photo=True)
-                    self.assertIn(COPY[language].help_description, request.replies[-1]["caption"])
+                        await self.callback(
+                            application, "menu:back", user_id=user_id, chat_id=user_id, from_photo=True, locale=language,
+                        )
+                        self.assertEqual(request.replies[-1]["caption"], welcome_card["caption"])
+                        self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"], keyboard)
+                    for action, expected in (
+                        ("language:open", COPY[language].language_prompt),
+                        ("menu:bookmarks", BOOKMARK_COPY[language].empty),
+                    ):
+                        await self.callback(
+                            application, action, user_id=user_id, chat_id=user_id, from_photo=True, locale=language,
+                        )
+                        self.assertIn(expected, request.replies[-1]["caption"])
+                        await self.callback(
+                            application, "menu:back", user_id=user_id, chat_id=user_id,
+                            from_photo=True, locale=language,
+                        )
+                        self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"], keyboard)
+        self.assertNotIn("sendMessage", request.endpoints)
+        explainer.explain.assert_not_awaited()
+
+    async def test_text_onboarding_and_legacy_menu_buttons_remain_usable(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.callback(application, "menu:guide")
+            self.assertIn(COPY["ru"].guide, request.replies[-1]["text"])
+            await self.callback(application, "menu:back")
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+            await self.callback(application, "menu:roadmap")
+            roadmap = request.replies[-1]["text"]
+            for group in ROADMAP_GROUPS:
+                for section in group:
+                    await self.callback(application, f"menu:{section}")
+                    self.assertEqual(request.replies[-1]["text"], roadmap)
+            await self.callback(application, "menu:help")
+            self.assertIn(COPY["ru"].help_description, request.replies[-1]["text"])
+        self.assertNotIn("sendMessage", request.endpoints)
 
     async def test_save_actual_news_response_and_open_it_after_restart(self):
         source = "https://www.iana.org/help/example-domains"
@@ -655,33 +714,33 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             listing = request.replies[-1]
             first = listing["reply_markup"]["inline_keyboard"][0][0]
             self.assertEqual(first["text"], "Текст для заголовка")
-            self.assertIn("Закладки", listing["text"])
-            await self.callback(restarted, first["callback_data"], displayed=listing)
+            self.assertIn("Закладки", listing["caption"])
+            await self.callback(restarted, first["callback_data"], displayed=listing, from_photo=True)
             detail = request.replies[-1]
-            date_label, saved_answer = detail["text"].split("\n\n", 1)
+            date_label, saved_answer = detail["caption"].split("\n\n", 1)
             self.assertRegex(date_label, r"^Збережено \d{2}\.\d{2}\.\d{4} \d{2}:\d{2} UTC$")
             self.assertEqual(saved_answer, answer["text"])
-            self.assertEqual(detail["link_preview_options"], {"is_disabled": True})
+            self.assertEqual(request.endpoints[-1], "editMessageCaption")
             buttons = detail["reply_markup"]["inline_keyboard"][0]
             self.assertEqual([button["text"] for button in buttons], [
                 BOOKMARK_COPY["uk"].delete, COPY["uk"].back_button,
             ])
-            await self.callback(restarted, buttons[1]["callback_data"], displayed=detail)
-            self.assertIn(BOOKMARK_COPY["uk"].page.format(current=1, total=1), request.replies[-1]["text"])
+            await self.callback(restarted, buttons[1]["callback_data"], displayed=detail, from_photo=True)
+            self.assertIn(BOOKMARK_COPY["uk"].page.format(current=1, total=1), request.replies[-1]["caption"])
 
             await self.callback(restarted, first["callback_data"], user_id=51, chat_id=51)
             self.assertEqual(request.callback_answers[-1], BOOKMARK_COPY["ru"].missing)
             self.assertNotIn(saved_answer, request.replies[-1]["text"])
             await self.callback(restarted, buttons[0]["callback_data"], user_id=51, chat_id=51)
             self.assertEqual(request.callback_answers[-1], BOOKMARK_COPY["ru"].missing)
-            await self.callback(restarted, buttons[0]["callback_data"], displayed=detail)
+            await self.callback(restarted, buttons[0]["callback_data"], displayed=detail, from_photo=True)
             self.assertEqual(request.callback_answers[-1], BOOKMARK_COPY["uk"].deleted)
-            self.assertIn(BOOKMARK_COPY["uk"].empty, request.replies[-1]["text"])
-            await self.callback(restarted, first["callback_data"], displayed=listing)
+            self.assertIn(BOOKMARK_COPY["uk"].empty, request.replies[-1]["caption"])
+            await self.callback(restarted, first["callback_data"], displayed=listing, from_photo=True)
             self.assertEqual(request.callback_answers[-1], BOOKMARK_COPY["uk"].missing)
-            self.assertIn(BOOKMARK_COPY["uk"].empty, request.replies[-1]["text"])
+            self.assertIn(BOOKMARK_COPY["uk"].empty, request.replies[-1]["caption"])
 
-        self.assertEqual(request.endpoints.count("sendMessage"), 1)
+        self.assertNotIn("sendMessage", request.endpoints)
         self.assertEqual(len(calls), 1)
 
     async def test_bookmarks_page_navigation_clamps_after_deleting_last_item_on_page(self):
@@ -693,23 +752,48 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 store.add(42, 200 + index, f"What happened\nItem {index}")
             await self.callback(application, "menu:bookmarks", from_photo=True)
             first = request.replies[-1]
-            self.assertIn("Page 1 of 2", first["text"])
+            self.assertIn("Page 1 of 2", first["caption"])
             first_rows = first["reply_markup"]["inline_keyboard"]
             self.assertEqual([row[0]["text"] for row in first_rows[:5]], [
                 "Item 5", "Item 4", "Item 3", "Item 2", "Item 1",
             ])
-            await self.callback(application, first_rows[5][0]["callback_data"], displayed=first)
+            await self.callback(application, first_rows[5][0]["callback_data"], displayed=first, from_photo=True)
             second = request.replies[-1]
-            self.assertIn("Page 2 of 2", second["text"])
+            self.assertIn("Page 2 of 2", second["caption"])
             second_rows = second["reply_markup"]["inline_keyboard"]
             self.assertEqual(second_rows[0][0]["text"], "Item 0")
-            await self.callback(application, second_rows[0][0]["callback_data"], displayed=second)
+            await self.callback(application, second_rows[0][0]["callback_data"], displayed=second, from_photo=True)
             detail = request.replies[-1]
             await self.callback(
                 application, detail["reply_markup"]["inline_keyboard"][0][0]["callback_data"], displayed=detail,
+                from_photo=True,
             )
-            self.assertIn("Page 1 of 1", request.replies[-1]["text"])
-            self.assertEqual(request.endpoints.count("sendMessage"), 1)
+            self.assertIn("Page 1 of 1", request.replies[-1]["caption"])
+            self.assertNotIn("sendMessage", request.endpoints)
+
+    async def test_long_saved_bookmark_opens_in_text_and_can_return_to_main_menu(self):
+        application, request, _ = self.application()
+        body = "Длинный разбор\n" + "🌍" * 550
+        async with application:
+            application.bot_data["bookmark_store"].add(42, 123, body)
+            await self.callback(application, "menu:bookmarks", from_photo=True)
+            listing = request.replies[-1]
+            await self.callback(
+                application, listing["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                displayed=listing, from_photo=True,
+            )
+            detail = request.replies[-1]
+            self.assertEqual(request.endpoints[-1], "sendMessage")
+            self.assertTrue(detail["text"].endswith(body))
+            self.assertEqual(detail["link_preview_options"], {"is_disabled": True})
+            await self.callback(
+                application, detail["reply_markup"]["inline_keyboard"][0][1]["callback_data"], displayed=detail,
+            )
+            listing = request.replies[-1]
+            self.assertEqual(request.endpoints[-1], "editMessageText")
+            await self.callback(application, "menu:back", displayed=listing)
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+        self.assertEqual(request.endpoints.count("sendMessage"), 1)
 
     async def test_settings_command_back_keeps_text_fallback_and_restores_main_menu(self):
         application, request, _ = self.application()
@@ -719,7 +803,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
             self.assertEqual(request.endpoints[-1], "editMessageText")
             self.assertEqual(
-                request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
                 "language:open",
             )
 

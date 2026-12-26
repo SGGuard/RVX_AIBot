@@ -12,6 +12,7 @@ from .locales import BOOKMARK_COPY, COPY, NEWS_COPY, SECTION_LABELS
 
 BOOKMARK_PATTERN = r"^book:(?:save|list:[0-9]{1,9}|(?:open|delete):[0-9]{1,19}:[0-9]{1,9})$"
 MAX_BOOKMARK_ID = (1 << 63) - 1
+PHOTO_CAPTION_LIMIT = 1024
 PREVIEWS_OFF = LinkPreviewOptions(is_disabled=True)
 NEWS_HEADINGS = {label for copy in NEWS_COPY.values() for label in copy.headings}
 
@@ -32,15 +33,21 @@ def _title(body: str) -> str:
 async def _show(
     query: CallbackQuery, message: Message, text: str, keyboard: InlineKeyboardMarkup
 ) -> None:
-    # The welcome card is a photo. Open a text message once so details can
-    # exceed Telegram's photo-caption limit; all views inside edit this message.
     if message.photo:
-        await message.reply_text(text, reply_markup=keyboard, link_preview_options=PREVIEWS_OFF)
-        return
-    if message.text == text and message.reply_markup == keyboard:
+        # Only full saved analyses that exceed the caption limit need a new message.
+        if len(text.encode("utf-16-le")) // 2 > PHOTO_CAPTION_LIMIT:
+            await message.reply_text(text, reply_markup=keyboard, link_preview_options=PREVIEWS_OFF)
+            return
+        current = message.caption
+    else:
+        current = message.text
+    if current == text and message.reply_markup == keyboard:
         return
     try:
-        await query.edit_message_text(text, reply_markup=keyboard, link_preview_options=PREVIEWS_OFF)
+        if message.photo:
+            await query.edit_message_caption(text, reply_markup=keyboard)
+        else:
+            await query.edit_message_text(text, reply_markup=keyboard, link_preview_options=PREVIEWS_OFF)
     except BadRequest as error:
         if not str(error).casefold().startswith("message is not modified"):
             raise
