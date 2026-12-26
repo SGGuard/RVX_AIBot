@@ -251,7 +251,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 1])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -583,9 +583,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator"],
         }
         link_limits = {
             "ru": "Максимум две ссылки на сообщение.",
@@ -603,11 +603,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 1])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -625,6 +625,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertIn(icon, caption)
                         else:
                             self.assertIn(COPY[language].roadmap_intro, caption)
+                            self.assertNotIn(SECTION_LABELS[language]["calculator"], caption)
                             for name, group in zip(COPY[language].roadmap_groups, ROADMAP_GROUPS):
                                 labels = ", ".join(SECTION_LABELS[language][item] for item in group)
                                 self.assertIn(f"<b>{name}</b>\n{labels}", caption)
@@ -668,6 +669,131 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.callback(application, "menu:help")
             self.assertIn(COPY["ru"].help_description, request.replies[-1]["text"])
         self.assertNotIn("sendMessage", request.endpoints)
+
+    async def test_calculator_price_and_spot_sessions_are_isolated_and_localized(self):
+        application, request, _ = self.application()
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
+        async with application:
+            await self.command(application, "/start")
+            await self.callback(application, "menu:calculator", from_photo=True)
+            self.assertIn("🧮 Калькулятор", request.replies[-1]["caption"])
+            await self.callback(application, "calc:change", from_photo=True)
+            await self.callback(application, "menu:calculator", user_id=51, chat_id=51, from_photo=True, locale="en")
+            self.assertIn("🧮 Calculator", request.replies[-1]["caption"])
+            await self.callback(application, "calc:spot", user_id=51, chat_id=51, from_photo=True, locale="en")
+            await asyncio.gather(
+                self.message(application, "0,80"), self.message(application, "100", user_id=51),
+            )
+            await self.message(application, "110", user_id=51)
+            await self.message(application, "1.00")
+            price = request.replies[-1]["caption"]
+            self.assertIn("Абсолютное изменение: +0,2", price)
+            self.assertIn("Изменение в процентах: +25%", price)
+            self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["text"], "Рассчитать ещё")
+            for value in ("2", "0,1", "0.1"):
+                await self.message(application, value, user_id=51)
+            spot = request.replies[-1]["caption"]
+            for expected in (
+                "Purchase cost including fee: 200.2", "Sale proceeds after fee: 219.78",
+                "Total fees: 0.42", "Net profit or loss: +19.58",
+                "Return on total purchase cost: ≈+9.78%", "Fees are calculated in the same currency as the prices.",
+            ):
+                self.assertIn(expected, spot)
+            self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["text"], "Calculate again")
+        self.assertNotIn("sendMessage", request.endpoints)
+        self.assertIsNone(application.user_data[42].get("calculator_input"))
+        self.assertIsNone(application.user_data[51].get("calculator_input"))
+        explainer.explain.assert_not_awaited()
+
+    async def test_calculator_ukrainian_average_stays_in_photo_and_caps_purchase_count(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.callback(application, "menu:calculator", from_photo=True, locale="uk")
+            self.assertIn("Середня ціна купівлі", str(request.replies[-1]["reply_markup"]))
+            await self.callback(application, "calc:average", from_photo=True, locale="uk")
+            with patch("rvx_bot.calculator_handlers.MAX_PURCHASES", 2):
+                await self.message(application, "100")
+                await self.message(application, "2")
+                self.assertIn("Додано покупок: 1 із 2.", request.replies[-1]["caption"])
+                await self.callback(application, "calc:add", from_photo=True)
+                await self.message(application, "130")
+                await self.message(application, "1")
+                self.assertIn("Додано покупок: 2 із 2.", request.replies[-1]["caption"])
+                keyboard = str(request.replies[-1]["reply_markup"])
+                self.assertNotIn("calc:add", keyboard)
+                self.assertIn("calc:result", keyboard)
+                await self.callback(application, "calc:result", from_photo=True)
+            for expected in ("Сума покупок: 330", "Усього монет: 3", "Середньозважена ціна: 110", "Комісії не враховано."):
+                self.assertIn(expected, request.replies[-1]["caption"])
+            await self.callback(application, "calc:again", from_photo=True, locale="uk")
+            self.assertIn("Вибери, що порахувати", request.replies[-1]["caption"])
+            await self.callback(application, "menu:back", from_photo=True, locale="uk")
+            self.assertIn(COPY["uk"].welcome, request.replies[-1]["caption"])
+        self.assertNotIn("sendMessage", request.endpoints)
+
+    async def test_calculator_invalid_input_back_cancel_and_commands_restore_news(self):
+        calls = []
+
+        def gemini(request):
+            calls.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+            return gemini_response("Событие", "Контекст", "Детали")
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                await self.callback(application, "calc:change", from_photo=True)
+                for invalid in ("0", "-1", "NaN", "x" * 500):
+                    await self.message(application, invalid)
+                    self.assertIn("Введи начальную цену больше нуля", request.replies[-1]["caption"])
+                    self.assertIn("Введи одно число", request.replies[-1]["caption"])
+                await self.message(application, "100")
+                await self.callback(application, "calc:back", from_photo=True)
+                await self.message(application, "200")
+                await self.message(application, "150")
+                self.assertIn("Изменение в процентах: −25%", request.replies[-1]["caption"])
+                for action, article in (
+                    ("cancel", "Новость после отмены"),
+                    ("/help", "Новость после справки"),
+                    ("/start", "Новость после возврата на главную"),
+                ):
+                    await self.callback(application, "calc:spot", from_photo=True)
+                    await self.message(application, "125")
+                    if action == "cancel":
+                        await self.callback(application, "calc:cancel", from_photo=True)
+                        self.assertIn("Расчёт отменён.", request.replies[-1]["caption"])
+                    else:
+                        await self.command(application, action)
+                        key = "caption" if action == "/start" else "text"
+                        expected = COPY["ru"].welcome if action == "/start" else "/help"
+                        self.assertIn(expected, request.replies[-1][key])
+                    await self.message(application, article)
+            finally:
+                await application.stop()
+        self.assertEqual(calls, [
+            "Новость после отмены", "Новость после справки", "Новость после возврата на главную",
+        ])
+
+    async def test_calculator_uses_one_replacement_message_if_the_old_card_is_missing(self):
+        application, request, _ = self.application()
+        perform = request.do_request
+
+        async def telegram(url, method, request_data=None, **timeouts):
+            if url.endswith("/editMessageCaption"):
+                raise BadRequest("Message to edit not found")
+            return await perform(url, method, request_data, **timeouts)
+
+        with patch.object(request, "do_request", side_effect=telegram):
+            async with application:
+                await self.callback(application, "calc:change", from_photo=True)
+                self.assertIn("Введи начальную цену", request.replies[-1]["text"])
+                await self.message(application, "100")
+                self.assertEqual(request.endpoints[-1], "editMessageText")
+                await self.message(application, "75")
+                self.assertIn("Изменение в процентах: −25%", request.replies[-1]["text"])
+        self.assertEqual(request.endpoints.count("sendMessage"), 1)
 
     async def test_save_actual_news_response_and_open_it_after_restart(self):
         source = "https://www.iana.org/help/example-domains"

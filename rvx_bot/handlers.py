@@ -17,6 +17,7 @@ WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
 WELCOME_PHOTO_TIMEOUT = 1.0
 WELCOME_UPLOAD_COOLDOWN = 30
 WELCOME_PRELOAD_TIMEOUT = 30
+CALCULATOR_STATE = "calculator_input"
 logger = logging.getLogger("rvx_bot")
 
 
@@ -58,6 +59,7 @@ def main_keyboard(language: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(copy.guide_button, callback_data="menu:guide"),
             InlineKeyboardButton(copy.roadmap_button, callback_data="menu:roadmap"),
         ],
+        [InlineKeyboardButton(f"🧮 {SECTION_LABELS[language]['calculator']}", callback_data="menu:calculator")],
     ])
 
 
@@ -115,6 +117,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
+    if message.chat.type == ChatType.PRIVATE:
+        end_calculator(context)
     started = time.monotonic()
     try:
         language = await user_language(update.effective_user, context)
@@ -236,6 +240,8 @@ async def preload_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is not None:
+        if message.chat.type == ChatType.PRIVATE:
+            end_calculator(context)
         language = await user_language(update.effective_user, context)
         keyboard = InlineKeyboardMarkup([back_row(language)]) if message.chat.type == ChatType.PRIVATE else None
         await message.reply_text(help_text(language), reply_markup=keyboard)
@@ -243,6 +249,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message is not None:
+        end_calculator(context)
         language = await user_language(update.effective_user, context)
         await update.effective_message.reply_text(
             COPY[language].language_prompt, reply_markup=language_keyboard(language)
@@ -269,6 +276,7 @@ async def language_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     else:
         return
 
+    end_calculator(context)
     await render_menu(query, message, escape(text), language_keyboard(language))
 
 
@@ -284,6 +292,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     section = query.data.removeprefix("menu:")
     language = await user_language(query.from_user, context)
     if section == "back":
+        end_calculator(context)
         await render_menu(query, message, welcome(language), main_keyboard(language))
         return
     if section == "help":
@@ -295,4 +304,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text = roadmap_text(language)
     else:
         return
+    end_calculator(context)
     await render_menu(query, message, text, InlineKeyboardMarkup([back_row(language)]))
+
+
+def end_calculator(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if context.user_data is not None:
+        context.user_data.pop(CALCULATOR_STATE, None)

@@ -6,7 +6,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from .bookmark_store import BookmarkStore
-from .handlers import back_row, private_menu_message, user_language
+from .handlers import back_row, end_calculator, private_menu_message, user_language
 from .locales import BOOKMARK_COPY, COPY, NEWS_COPY, SECTION_LABELS
 
 
@@ -108,6 +108,7 @@ async def bookmarks_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     if query.data == "menu:bookmarks" or query.data.startswith("book:list:"):
+        end_calculator(context)
         index = 0 if query.data == "menu:bookmarks" else int(query.data.rsplit(":", 1)[1])
         await query.answer()
         await _listing(store, query, message, language, index)
