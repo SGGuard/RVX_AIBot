@@ -319,6 +319,7 @@ class NewsCopy:
     busy: str
     unavailable: str
     temporarily_unavailable: str
+    language_unavailable: str
     no_readable_source: str
     image_skipped: str
     headings: tuple[str, str, str, str]
@@ -340,6 +341,7 @@ NEWS_COPY = {
         "Очередь разбора заполнена. Пришли это сообщение ещё раз чуть позже.",
         "Сейчас не удалось разобрать сообщение. Пришли его ещё раз чуть позже.",
         "Сервис разбора временно недоступен. Попробуй отправить сообщение чуть позже.",
+        "Не удалось подготовить ответ целиком на русском. Попробуй отправить сообщение ещё раз.",
         "Не удалось прочитать текст или фото. Пришли текст новости или обычное фото.",
         "Не все изображения удалось учесть в разборе.",
         ("Что произошло", "Почему это важно", "Чего пока не знаем", "Влияние на рынки"),
@@ -359,6 +361,7 @@ NEWS_COPY = {
         "Черга розбору заповнена. Надішли це повідомлення ще раз трохи пізніше.",
         "Зараз не вдалося розібрати повідомлення. Надішли його ще раз трохи пізніше.",
         "Сервіс розбору тимчасово недоступний. Спробуй надіслати повідомлення трохи пізніше.",
+        "Не вдалося підготувати відповідь повністю українською. Спробуй надіслати повідомлення ще раз.",
         "Не вдалося прочитати текст чи фото. Надішли текст новини або звичайне фото.",
         "Не всі зображення вдалося врахувати в розборі.",
         ("Що сталося", "Чому це важливо", "Чого поки не знаємо", "Вплив на ринки"),
@@ -378,6 +381,7 @@ NEWS_COPY = {
         "The explanation queue is full. Send this message again in a moment.",
         "I couldn’t explain that message right now. Send it again in a moment.",
         "The analysis service is temporarily unavailable. Please try again in a moment.",
+        "I couldn’t prepare the entire reply in English. Please try sending the message again.",
         "I couldn’t read any text or photo. Send the article text or a regular photo.",
         "Some images couldn’t be included in this explanation.",
         ("What happened", "Why it matters", "What we don’t know yet", "Market impact"),

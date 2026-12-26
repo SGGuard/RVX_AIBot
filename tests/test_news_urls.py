@@ -89,6 +89,55 @@ class NewsBudgetTests(unittest.TestCase):
 
 
 class GeminiLinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_language_correction_respects_remaining_deadline_and_budget(self):
+        wrong = {"kind": "news", "happened": "The market has risen after the report.", "matters": "Context", "unknown": "Details",
+                 "crypto": {"relation": "not_established"}, "stocks": {"relation": "not_established"}}
+        for setting in ("deadline", "budget"):
+            with self.subTest(setting=setting):
+                calls = []
+
+                def respond(request):
+                    calls.append(request)
+                    return httpx.Response(200, json={"candidates": [{
+                        "finishReason": "STOP", "content": {"parts": [{"text": json.dumps(wrong)}]},
+                    }]})
+
+                limit = patch("rvx_bot.news.TEXT_DEADLINE", 0.8) if setting == "deadline" else patch(
+                    "rvx_bot.news_budget.RPM_LIMIT", 1,
+                )
+                async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                    explainer = GeminiNewsExplainer(client)
+                    with limit, self.assertRaisesRegex(NewsUnavailable, "^language_mismatch$"):
+                        await explainer.explain("Новость", "Russian")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(explainer.budget.requests), 1)
+
+    async def test_language_correction_never_retries_a_gateway_error_or_changes_answer_kind(self):
+        def prepared(kind, answer):
+            return httpx.Response(200, json={"candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [{"text": json.dumps({"kind": kind, "answer": answer})}]},
+            }]})
+
+        for failure in ("503", "shape"):
+            with self.subTest(failure=failure):
+                calls = []
+
+                def respond(request):
+                    calls.append(request)
+                    if len(calls) == 1:
+                        return prepared("education", "The fee is paid by the buyer.")
+                    if failure == "503":
+                        return httpx.Response(503)
+                    return prepared("trade", "Комиссию платит покупатель.")
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                    explainer = GeminiNewsExplainer(client)
+                    with self.assertRaisesRegex(NewsUnavailable, "^language_mismatch$"):
+                        await explainer.explain("Запитання", "Russian")
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(explainer.budget.requests), 2)
+
     async def test_structured_news_requires_two_valid_market_assessments(self):
         news = {"kind": "news", "happened": "Event", "matters": "Context", "unknown": "Details"}
         absent = {"relation": "not_established", "mechanism": "Unsupported speculation"}
