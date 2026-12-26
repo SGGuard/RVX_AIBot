@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Copy:
+    welcome_title: str
     welcome: str
     start_description: str
     help_description: str
@@ -20,11 +21,12 @@ DEFAULT_LANGUAGE = "en"
 
 COPY = {
     "ru": Copy(
+        welcome_title="RVX | Криптоассистент",
         welcome=(
-            "Привет! Рад знакомству 👋\n\n"
-            "Пришли текст, фото, публичную ссылку или пересланный пост. "
-            "Я объясню его простыми словами с помощью Google Gemini.\n\n"
-            "Язык можно изменить в настройках. Список команд — /help."
+            "Разбирайся в криптовалютах, финансах и технологиях без лишнего шума.\n\n"
+            "📰 Отправь новость, ссылку или скриншот, чтобы получить понятный разбор.\n"
+            "🔖 Сохраняй интересные материалы в закладки.\n\n"
+            "Выбери нужный раздел в меню ниже."
         ),
         start_description="Показать приветствие",
         help_description="Показать список команд",
@@ -37,11 +39,12 @@ COPY = {
         coming_soon="Скоро. Этот раздел ещё в разработке.",
     ),
     "uk": Copy(
+        welcome_title="RVX | Криптоасистент",
         welcome=(
-            "Привіт! Радий знайомству 👋\n\n"
-            "Надішли текст, фото, публічне посилання або пересланий допис. "
-            "Я поясню його простими словами за допомогою Google Gemini.\n\n"
-            "Мову можна змінити в налаштуваннях. Список команд — /help."
+            "Розбирайся в криптовалютах, фінансах і технологіях без зайвого шуму.\n\n"
+            "📰 Надішли новину, посилання або знімок екрана й отримай зрозумілий розбір.\n"
+            "🔖 Зберігай цікаві матеріали в закладках.\n\n"
+            "Вибери потрібний розділ у меню нижче."
         ),
         start_description="Показати привітання",
         help_description="Показати список команд",
@@ -54,11 +57,12 @@ COPY = {
         coming_soon="Незабаром. Цей розділ ще в розробці.",
     ),
     "en": Copy(
+        welcome_title="RVX | Crypto Assistant",
         welcome=(
-            "Hi! Nice to meet you 👋\n\n"
-            "Send a text, photo, public link, or forwarded post. "
-            "I’ll explain it in plain language using Google Gemini.\n\n"
-            "Change your language in Settings. See /help for commands."
+            "Make sense of crypto, finance, and technology without the noise.\n\n"
+            "📰 Send a news item, link, or screenshot for a plain-language breakdown.\n"
+            "🔖 Bookmark anything you want to revisit.\n\n"
+            "Choose a section from the menu below."
         ),
         start_description="Show the welcome message",
         help_description="Show available commands",

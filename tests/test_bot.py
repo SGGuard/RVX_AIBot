@@ -208,7 +208,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await application.stop()
         self.assertEqual(len(request.replies), 2)
-        self.assertEqual(request.replies[0]["caption"], f"<b>RVX</b>\n\n{COPY['ru'].welcome}")
+        self.assertEqual(
+            request.replies[0]["caption"],
+            "<b>RVX | Криптоассистент</b>\n\n"
+            "Разбирайся в криптовалютах, финансах и технологиях без лишнего шума.\n\n"
+            "📰 Отправь новость, ссылку или скриншот, чтобы получить понятный разбор.\n"
+            "🔖 Сохраняй интересные материалы в закладки.\n\n"
+            "Выбери нужный раздел в меню ниже.",
+        )
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
@@ -227,10 +234,17 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         application, request, _ = self.application()
         self.assertEqual(COPY.keys(), LANGUAGE_NAMES.keys())
         async with application:
-            for locale, expected in (("ru-RU", "ru"), ("uk-UA", "uk"), ("en-US", "en"), ("de", "en")):
+            for locale, expected, title in (
+                ("ru-RU", "ru", "Криптоассистент"),
+                ("uk-UA", "uk", "Криптоасистент"),
+                ("en-US", "en", "Crypto Assistant"),
+                ("de", "en", "Crypto Assistant"),
+            ):
                 with self.subTest(locale=locale):
                     await self.command(application, "/start", locale=locale)
-                    self.assertIn(COPY[expected].welcome, request.replies[-1]["caption"])
+                    caption = request.replies[-1]["caption"]
+                    self.assertTrue(caption.startswith(f"<b>RVX | {title}</b>\n\n"))
+                    self.assertIn(COPY[expected].welcome, caption)
 
     async def test_settings_button_and_back_edit_the_same_photo_in_the_new_language(self):
         application, request, _ = self.application()
