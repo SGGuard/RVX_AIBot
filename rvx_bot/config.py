@@ -12,6 +12,7 @@ class Settings:
     telegram_token: str = field(repr=False)
     language_db: Path = Path(".rvx-state/languages.db")
     gemini_api_key: str = field(default="", repr=False)
+    welcome_preload_chat_id: int | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -19,9 +20,15 @@ class Settings:
         if not token:
             raise ConfigurationError("Set TELEGRAM_BOT_TOKEN before starting the bot.")
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        raw_chat_id = os.environ.get("WELCOME_PRELOAD_CHAT_ID", "").strip()
+        preload_chat_id = None
+        if len(raw_chat_id) <= 16 and raw_chat_id.isascii() and raw_chat_id.isdecimal():
+            chat_id = int(raw_chat_id)
+            if 0 < chat_id < 2**52:
+                preload_chat_id = chat_id
         if os.getenv("RAILWAY_ENVIRONMENT_ID") or os.getenv("RAILWAY_PROJECT_ID"):
             mount = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
             if not mount or not Path(mount).is_dir():
                 raise ConfigurationError("Attach a Railway volume for language settings.")
-            return cls(token, Path(mount) / "rvx-bot" / "languages.db", gemini_key)
-        return cls(token, gemini_api_key=gemini_key)
+            return cls(token, Path(mount) / "rvx-bot" / "languages.db", gemini_key, preload_chat_id)
+        return cls(token, gemini_api_key=gemini_key, welcome_preload_chat_id=preload_chat_id)

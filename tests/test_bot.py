@@ -76,7 +76,8 @@ class TelegramStub(BaseRequest):
             if endpoint == "sendPhoto" and request_data.multipart_data:
                 self.photos.append(request_data.multipart_data["photo"][1])
             if endpoint in {"sendPhoto", "editMessageCaption"}:
-                result["caption"] = self.replies[-1]["caption"]
+                if "caption" in self.replies[-1]:
+                    result["caption"] = self.replies[-1]["caption"]
                 result["photo"] = [{"file_id": self.photo_file_id, "file_unique_id": "test", "width": 1, "height": 1}]
             else:
                 result["text"] = self.replies[-1]["text"]
@@ -102,6 +103,14 @@ class TelegramStub(BaseRequest):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_preload_requires_a_valid_explicit_private_chat_id(self):
+        for raw, expected in (("", None), ("-42", None), ("wrong", None), ("4503599627370496", None), ("42", 42)):
+            with self.subTest(raw=raw), patch.dict(os.environ, {
+                "TELEGRAM_BOT_TOKEN": "offline-placeholder",
+                "WELCOME_PRELOAD_CHAT_ID": raw,
+            }, clear=True):
+                self.assertEqual(Settings.from_env().welcome_preload_chat_id, expected)
+
     def test_missing_or_blank_token_fails(self):
         for env in ({}, {"TELEGRAM_BOT_TOKEN": "   "}):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
@@ -129,12 +138,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.db = Path(directory.name) / "languages.db"
 
-    def application(self):
+    def application(self, *, preload_chat_id=None):
         request = TelegramStub()
         polling_request = TelegramStub()
         builder = Application.builder().request(request).get_updates_request(polling_request)
         with patch.object(Application, "builder", return_value=builder):
-            application = build_application(Settings("1:offline-placeholder", self.db))
+            application = build_application(Settings(
+                "1:offline-placeholder", self.db, welcome_preload_chat_id=preload_chat_id,
+            ))
         return application, request, polling_request
 
     async def message(self, application, text, *, user_id=42, locale="ru", entities=None):
@@ -387,6 +398,57 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.photos, [])
         self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
         self.assertIn("reply_markup", request.replies[-1])
+
+    async def test_preload_only_uploads_once_in_the_configured_private_chat(self):
+        application, request, _ = self.application(preload_chat_id=42)
+        original_request = request.do_request
+        write_timeouts = []
+
+        async def record_timeout(url, method, request_data=None, **timeouts):
+            if url.endswith("/sendPhoto"):
+                write_timeouts.append(timeouts["write_timeout"])
+            return await original_request(url, method, request_data, **timeouts)
+
+        async with application:
+            await self.command(application, "/preload_welcome", user_id=51)
+            group = self.message_update(application, "/preload_welcome", entities=[
+                {"type": "bot_command", "offset": 0, "length": len("/preload_welcome")},
+            ]).to_dict()
+            group["message"]["chat"] = {"id": -42, "type": "group"}
+            await application.process_update(Update.de_json(group, application.bot))
+            self.assertEqual(request.replies, [])
+            with patch.object(request, "do_request", side_effect=record_timeout), self.assertLogs("rvx_bot") as logs:
+                await self.command(application, "/preload_welcome")
+                await self.command(application, "/preload_welcome")
+                await self.command(application, "/start")
+                await self.command(application, "/start")
+        self.assertEqual(write_timeouts, [30, 1.0, 1.0])
+        self.assertEqual(len(request.photos), 1)
+        self.assertTrue(all(reply["chat_id"] == 42 for reply in request.replies))
+        self.assertEqual(request.replies[-2]["photo"], "test")
+        self.assertEqual(request.replies[-1]["photo"], "test")
+        output = "\n".join(logs.output)
+        self.assertIn("outcome=stored", output)
+        self.assertIn("outcome=already_cached", output)
+        self.assertEqual(output.count("mode=cached outcome=success"), 2)
+
+        restarted, request, _ = self.application()
+        async with restarted:
+            await self.command(restarted, "/preload_welcome")
+            self.assertEqual(request.replies, [])
+            await self.command(restarted, "/start")
+        self.assertEqual(request.photos, [])
+        self.assertEqual(request.replies[-1]["photo"], "test")
+
+    async def test_preload_reports_disk_failure_and_retries_save_without_resending_photo(self):
+        application, request, _ = self.application(preload_chat_id=42)
+        async with application:
+            with patch.object(application.bot_data["welcome_photo"], "_write", side_effect=OSError):
+                await self.command(application, "/preload_welcome")
+            self.assertIn("Не удалось сохранить", request.replies[-1]["text"])
+            await self.command(application, "/preload_welcome")
+            self.assertIn("уже сохранено", request.replies[-1]["text"])
+        self.assertEqual(len(request.photos), 1)
 
     async def test_start_reuses_photo_id_after_restart_and_uploads_replaced_image(self):
         image = self.db.with_name("welcome.png")
