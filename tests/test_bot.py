@@ -207,7 +207,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def callback(
         self, application, data, *, user_id=42, chat_id=42, from_photo=False,
-        displayed=None, message_id=10, author_id=1, locale="ru",
+        displayed=None, message_id=10, author_id=1, locale="ru", first_name="User",
     ):
         message = {
             "message_id": message_id, "date": 0, "chat": {"id": chat_id, "type": "private"},
@@ -225,7 +225,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "callback_query": {
                 "id": "offline-click",
                 "chat_instance": "offline-chat",
-                "from": {"id": user_id, "is_bot": False, "first_name": "User", "language_code": locale},
+                "from": {"id": user_id, "is_bot": False, "first_name": first_name, "language_code": locale},
                 "message": message,
                 "data": data,
             },
@@ -253,7 +253,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 1])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -585,9 +585,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile"],
         }
         link_limits = {
             "ru": "Максимум две ссылки на сообщение.",
@@ -605,11 +605,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 1])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -629,6 +629,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                             self.assertIn(COPY[language].roadmap_intro, caption)
                             self.assertNotIn(SECTION_LABELS[language]["calculator"], caption)
                             self.assertNotIn(SECTION_LABELS[language]["lessons"], caption)
+                            self.assertNotIn(SECTION_LABELS[language]["profile"], caption)
                             for name, group in zip(COPY[language].roadmap_groups, ROADMAP_GROUPS):
                                 labels = ", ".join(SECTION_LABELS[language][item] for item in group)
                                 self.assertIn(f"<b>{name}</b>\n{labels}", caption)
@@ -673,9 +674,112 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(COPY["ru"].help_description, request.replies[-1]["text"])
         self.assertNotIn("sendMessage", request.endpoints)
 
+    async def test_empty_profile_localizes_and_edits_the_welcome_card(self):
+        application, request, _ = self.application()
+        examples = {
+            "ru": ("👤 Профиль", "Язык: Русский", "Пройдено уроков", "Сохранено разборов"),
+            "uk": ("👤 Профіль", "Мова: Українська", "Пройдено уроків", "Збережено розборів"),
+            "en": ("👤 Profile", "Language: English", "Lessons completed", "Saved analyses"),
+        }
+        async with application:
+            for user_id, (language, labels) in enumerate(examples.items(), 42):
+                with self.subTest(language=language):
+                    await self.callback(
+                        application, f"language:{language}", user_id=user_id, chat_id=user_id, from_photo=True,
+                    )
+                    await self.callback(
+                        application, "menu:profile", user_id=user_id, chat_id=user_id,
+                        from_photo=True, locale="en", first_name="<Eva>",
+                    )
+                    card = request.replies[-1]
+                    caption = card["caption"]
+                    title, selected_language, lessons, bookmarks = labels
+                    for expected in (title, selected_language, "&lt;Eva&gt;", f"{lessons}: 0/10", f"{bookmarks}: 0"):
+                        self.assertIn(expected, caption)
+                    self.assertEqual(request.endpoints[-1], "editMessageCaption")
+                    actions = [button["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for button in row]
+                    self.assertEqual(actions, ["menu:continue_learning", "menu:bookmarks", "language:open", "menu:back"])
+                    await self.tap_lesson(application, request, "menu:back", user_id=user_id)
+                    self.assertIn(COPY[language].welcome, request.replies[-1]["caption"])
+            self.assertNotIn("sendMessage", request.endpoints)
+
+    async def test_profile_resumes_partial_lesson_and_counts_bookmarks_for_the_owner(self):
+        application, request, _ = self.application()
+        async with application:
+            lessons = application.bot_data["lesson_store"]
+            bookmarks = application.bot_data["bookmark_store"]
+            for lesson_id in MODULES["crypto"].lessons:
+                for index in (0, 1):
+                    lessons.mark_correct(42, lesson_id, index)
+            lessons.mark_correct(42, "trade_funding", 0)
+            bookmarks.add(42, 201, "Первый разбор")
+            bookmarks.add(42, 202, "Второй разбор")
+
+            await self.callback(application, "menu:profile", from_photo=True, first_name="Eva")
+            caption = request.replies[-1]["caption"]
+            for expected in (
+                "Имя: Eva", "Пройдено уроков: 5/10", "Основы криптовалют · 5/5",
+                "Основы торговли · 0/5", "Завершено модулей: 1/2", "Сохранено разборов: 2",
+            ):
+                self.assertIn(expected, caption)
+            await self.tap_lesson(application, request, "menu:continue_learning")
+            self.assertIn(MODULES["trading"].lessons["trade_funding"].text["ru"].title, request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "quiz")
+            self.assertIn("Вопрос 2/2", request.replies[-1]["caption"])
+            for action in ("read", "catalog", "modules", "menu:profile", "menu:bookmarks"):
+                await self.tap_lesson(application, request, action)
+            listing = request.replies[-1]
+            await self.callback(
+                application, listing["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                from_photo=True, displayed=listing,
+            )
+            detail = request.replies[-1]
+            await self.callback(
+                application, detail["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                from_photo=True, displayed=detail,
+            )
+            await self.callback(application, "menu:profile", from_photo=True)
+            self.assertIn("Сохранено разборов: 1", request.replies[-1]["caption"])
+
+            await self.tap_lesson(application, request, "language:open")
+            await self.tap_lesson(application, request, "language:uk")
+            await self.callback(application, "menu:profile", from_photo=True)
+            self.assertIn("Пройдено уроків: 5/10", request.replies[-1]["caption"])
+            self.assertIn("Збережено розборів: 1", request.replies[-1]["caption"])
+
+            replies_before = len(request.replies)
+            await self.callback(application, "menu:profile", user_id=51, chat_id=42, from_photo=True)
+            self.assertEqual(len(request.replies), replies_before)
+            self.assertEqual(request.endpoints[-1], "answerCallbackQuery")
+            await self.callback(application, "menu:profile", user_id=51, chat_id=51, first_name="Alex", locale="en")
+            profile = request.replies[-1]["text"]
+            for expected in ("Name: Alex", "Lessons completed: 0/10", "Saved analyses: 0"):
+                self.assertIn(expected, profile)
+
+    async def test_completed_profile_uses_catalog_totals_and_returns_to_module_picker(self):
+        application, request, _ = self.application()
+        async with application:
+            lessons = application.bot_data["lesson_store"]
+            for module in MODULES.values():
+                for lesson_id, lesson in module.lessons.items():
+                    for question in range(len(lesson.correct)):
+                        lessons.mark_correct(42, lesson_id, question)
+            await self.callback(application, "menu:profile", locale="en")
+            profile = request.replies[-1]["text"]
+            for expected in ("Lessons completed: 10/10", "Modules completed: 2/2", "Cryptocurrency basics · 5/5", "Trading basics · 5/5"):
+                self.assertIn(expected, profile)
+            await self.tap_lesson(application, request, "menu:continue_learning", locale="en")
+            for module in ("crypto", "trading"):
+                self.assertTrue(self.lesson_button(request, f"module:{module}")["text"].endswith("5/5"))
+            await self.tap_lesson(application, request, "menu:profile", locale="en")
+            self.assertIn("Lessons completed: 10/10", request.replies[-1]["text"])
+
     def lesson_button(self, request, action):
         keyboard = request.replies[-1]["reply_markup"]["inline_keyboard"]
-        return next(button for row in keyboard for button in row if button["callback_data"].endswith(f":{action}"))
+        return next(
+            button for row in keyboard for button in row
+            if button["callback_data"] == action or button["callback_data"].endswith(f":{action}")
+        )
 
     async def tap_lesson(self, application, request, action, *, user_id=42, locale="ru"):
         card = request.replies[-1]
@@ -862,7 +966,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     def calculator_button(self, request, action, user_id=42):
         keyboard = self.calculator_card(request, user_id)["reply_markup"]["inline_keyboard"]
-        return next(button for row in keyboard for button in row if button["callback_data"].endswith(f":{action}"))
+        return next(
+            button for row in keyboard for button in row
+            if button["callback_data"] == action or button["callback_data"].endswith(f":{action}")
+        )
 
     async def tap_calculator(self, application, request, action, user_id=42):
         card = self.calculator_card(request, user_id)
