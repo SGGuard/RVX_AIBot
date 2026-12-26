@@ -6,7 +6,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from .handlers import back_row, end_calculator, private_menu_message, render_menu, user_language
-from .locales import COPY, SECTION_LABELS
+from .locales import SECTION_LABELS
 from .market import MarketCoin, MarketSnapshot, leaders
 
 

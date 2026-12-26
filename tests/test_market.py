@@ -25,7 +25,9 @@ class MarketTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = 1_000.0
         clock = SimpleNamespace(monotonic=lambda: self.now, time=lambda: 1_800_000_000)
-        self.enterContext(patch("rvx_bot.market.time", clock))
+        patcher = patch("rvx_bot.market.time", clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     async def test_one_request_for_concurrent_users_then_refresh_after_five_minutes(self):
         requests = []
