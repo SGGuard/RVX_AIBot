@@ -19,7 +19,7 @@ COPY = {
     "ru": Copy(
         welcome=(
             "Привет! Рад знакомству 👋\n\n"
-            "Перешли сюда новость из канала, и я объясню её простыми словами. "
+            "Пришли текст, фото или пересланный пост, и я объясню его простыми словами. "
             "Для разбора отправляю текст и фото в Google Gemini.\n\n"
             "Язык можно изменить в настройках. Список команд — /help."
         ),
@@ -33,7 +33,7 @@ COPY = {
     "uk": Copy(
         welcome=(
             "Привіт! Радий знайомству 👋\n\n"
-            "Перешли сюди новину з каналу, і я поясню її простими словами. "
+            "Надішли текст, фото або пересланий допис, і я поясню його простими словами. "
             "Для розбору надсилаю текст і фото до Google Gemini.\n\n"
             "Мову можна змінити в налаштуваннях. Список команд — /help."
         ),
@@ -47,7 +47,7 @@ COPY = {
     "en": Copy(
         welcome=(
             "Hi! Nice to meet you 👋\n\n"
-            "Forward a news post from a channel and I’ll explain it in plain language. "
+            "Send a text, photo, or forwarded post and I’ll explain it in plain language. "
             "The post’s text and images are sent to Google Gemini for analysis.\n\n"
             "Change your language in Settings. See /help for commands."
         ),
@@ -68,11 +68,9 @@ def language_from_telegram(code: str | None) -> str:
 
 @dataclass(frozen=True)
 class NewsCopy:
-    button: str
-    prompt: str
+    automatic: str
     invalid_length: str
     links: str
-    expired: str
     busy: str
     unavailable: str
     no_readable_source: str
@@ -82,37 +80,31 @@ class NewsCopy:
 
 NEWS_COPY = {
     "ru": NewsCopy(
-        "📰 Объяснить новость",
-        "Пришли одну новость текстом (до {limit} символов). Текст будет отправлен в Google Gemini для разбора.",
+        "Просто пришли текст, фото или пересланный пост. Разбор начнётся автоматически.",
         "Пришли непустой текст до {limit} символов.",
         "Пришли сам текст новости без ссылок.",
-        "Время ожидания истекло. Нажми «Объяснить новость» ещё раз.",
-        "Я ещё разбираю предыдущую новость.",
-        "Сейчас не удалось разобрать новость. Попробуй чуть позже.",
+        "Очередь разбора заполнена. Пришли это сообщение ещё раз чуть позже.",
+        "Сейчас не удалось разобрать сообщение. Пришли его ещё раз чуть позже.",
         "Не удалось прочитать текст или фото. Пришли текст новости или обычное фото.",
         "Не все изображения удалось учесть в разборе.",
         ("Что произошло", "Почему это важно", "Чего пока не знаем"),
     ),
     "uk": NewsCopy(
-        "📰 Пояснити новину",
-        "Надішли одну новину текстом (до {limit} символів). Текст буде надіслано до Google Gemini для розбору.",
+        "Просто надішли текст, фото або пересланий допис. Розбір почнеться автоматично.",
         "Надішли непорожній текст до {limit} символів.",
         "Надішли сам текст новини без посилань.",
-        "Час очікування минув. Натисни «Пояснити новину» ще раз.",
-        "Я ще розбираю попередню новину.",
-        "Зараз не вдалося розібрати новину. Спробуй трохи пізніше.",
+        "Черга розбору заповнена. Надішли це повідомлення ще раз трохи пізніше.",
+        "Зараз не вдалося розібрати повідомлення. Надішли його ще раз трохи пізніше.",
         "Не вдалося прочитати текст чи фото. Надішли текст новини або звичайне фото.",
         "Не всі зображення вдалося врахувати в розборі.",
         ("Що сталося", "Чому це важливо", "Чого поки не знаємо"),
     ),
     "en": NewsCopy(
-        "📰 Explain a news item",
-        "Send one news item as text (up to {limit} characters). The text will be sent to Google Gemini for analysis.",
+        "Just send a text, photo or forwarded post. The explanation starts automatically.",
         "Send some text, up to {limit} characters.",
         "Send the article text without links.",
-        "The request expired. Tap “Explain a news item” again.",
-        "I’m still working on the previous news item.",
-        "I couldn’t explain this news item right now. Try again in a moment.",
+        "The explanation queue is full. Send this message again in a moment.",
+        "I couldn’t explain that message right now. Send it again in a moment.",
         "I couldn’t read any text or photo. Send the article text or a regular photo.",
         "Some images couldn’t be included in this explanation.",
         ("What happened", "Why it matters", "What we don’t know yet"),

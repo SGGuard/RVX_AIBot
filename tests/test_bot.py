@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import os
@@ -148,8 +149,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "message_id": message_id, "date": 1,
             "from": {"id": 42, "is_bot": False, "first_name": "User", "language_code": "en"},
             "chat": {"id": 42, "type": "private"},
-            "forward_origin": origin,
         }
+        if kind is not None:
+            message["forward_origin"] = origin
         if text is not None:
             message["text"] = text
         if caption is not None:
@@ -199,8 +201,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual(keyboard[0][0]["callback_data"], "news:open")
-        self.assertEqual(keyboard[1][0], {
+        self.assertEqual(len(keyboard), 1)
+        self.assertEqual(keyboard[0][0], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
         self.assertIn("/settings", request.replies[1]["text"])
@@ -273,7 +275,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await log_update_error(None, context)
         self.assertEqual(logs.output, ["ERROR:rvx_bot:Telegram handler failed (RuntimeError)"])
 
-    async def test_news_rejects_invalid_input_and_analyzes_one_message(self):
+    async def test_news_rejects_invalid_input_and_analyzes_valid_text_automatically(self):
         calls = []
 
         def gemini(request):
@@ -286,24 +288,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
             await application.start()
             try:
-                await self.message(application, "Unsolicited message")
-                self.assertEqual(request.replies, [])
-                await self.callback(application, "news:open", from_photo=True)
-                self.assertIn("2000", request.replies[-1]["text"])
-
                 await self.message(application, "а" * (NEWS_INPUT_LIMIT + 1))
-                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["ru"].invalid_length.format(limit=2000))
                 await self.message(application, "https://example.invalid")
-                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["ru"].links)
                 await self.message(application, "Читать", entities=[{
                     "type": "text_link", "offset": 0, "length": 6, "url": "https://example.invalid",
                 }])
-                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["ru"].links)
-                self.assertEqual(calls, [])
-
                 article = "а" * NEWS_INPUT_LIMIT
                 await self.message(application, article)
-                await self.message(application, "Second unsolicited message")
             finally:
                 await application.stop()
         self.assertEqual(len(calls), 1)
@@ -312,6 +303,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["generationConfig"]["responseMimeType"], "application/json")
         self.assertEqual(calls[0]["generationConfig"]["responseJsonSchema"]["required"], [
             "happened", "matters", "unknown",
+        ])
+        self.assertEqual([item["text"] for item in request.replies[:3]], [
+            NEWS_COPY["ru"].invalid_length.format(limit=2000),
+            NEWS_COPY["ru"].links,
+            NEWS_COPY["ru"].links,
         ])
         self.assertEqual(request.replies[-1]["text"], (
             "Что произошло\nСобытие\n\nПочему это важно\nКонтекст\n\nЧего пока не знаем\nДетали"
@@ -338,17 +334,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await application.start()
                     try:
                         await self.callback(application, "language:uk")
-                        await self.callback(application, "news:open")
                         await self.message(application, "Текст новини", locale="en")
                     finally:
                         await application.stop()
                 self.assertEqual(calls, [GEMINI_URL])
                 self.assertEqual(request.replies[-1]["text"], NEWS_COPY["uk"].unavailable)
-                self.assertEqual(
-                    request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
-                    "news:open",
-                )
-                self.assertFalse(application.user_data[42].get("news_busy"))
+                self.assertNotIn("reply_markup", request.replies[-1])
+                self.assertEqual(application.user_data[42]["news_inbox"].pending, 0)
+                self.assertEqual(application.bot_data["news_pending"], 0)
 
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
         languages = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}
@@ -366,7 +359,6 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await application.start()
                     try:
                         await self.callback(application, f"language:{code}")
-                        await self.callback(application, "news:open")
                         await self.message(application, "A news item", locale="de")
                     finally:
                         await application.stop()
@@ -393,14 +385,15 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         await application.stop()
 
-                self.assertEqual(len(calls), 1)
-                self.assertEqual(calls[0]["contents"][0]["parts"], [{"text": "English news"}])
-                self.assertIn(f"entirely in {language}", calls[0]["systemInstruction"]["parts"][0]["text"])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0]["contents"][0]["parts"], [{"text": "Private quote"}])
+                self.assertEqual(calls[1]["contents"][0]["parts"], [{"text": "English news"}])
+                self.assertIn(f"entirely in {language}", calls[1]["systemInstruction"]["parts"][0]["text"])
                 self.assertIn("simple words for a beginner", calls[0]["systemInstruction"]["parts"][0]["text"])
                 self.assertEqual(request.replies[-1]["text"].splitlines()[::3], list(NEWS_COPY[code].headings))
 
     async def test_forwarded_photo_and_album_send_one_multimodal_request(self):
-        for kind in ("photo", "photo_only", "album", "oversized_photo"):
+        for kind in ("photo", "direct_photo", "photo_only", "album", "oversized_photo"):
             with self.subTest(kind=kind):
                 calls = []
 
@@ -425,7 +418,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                             await self.forward(application, photo=True, caption="Caption", size=3 * 1024 * 1024)
                         else:
                             await self.forward(
-                                application, photo=True, caption=None if kind == "photo_only" else "Caption"
+                                application, photo=True, caption=None if kind == "photo_only" else "Caption",
+                                kind=None if kind == "direct_photo" else "channel",
                             )
                     finally:
                         await application.stop()
@@ -442,3 +436,39 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(NEWS_COPY["en"].image_skipped, request.replies[-1]["text"])
                 else:
                     self.assertEqual(parts, [{"text": "Caption"}, image])
+
+    async def test_second_message_waits_and_uses_new_language_in_settings(self):
+        processing_first = asyncio.Event()
+        release_first = asyncio.Event()
+        calls = []
+
+        async def gemini(request):
+            payload = json.loads(request.content)
+            calls.append(payload)
+            text = payload["contents"][0]["parts"][0]["text"]
+            if text == "First news":
+                processing_first.set()
+                await release_first.wait()
+            return gemini_response(text, "context", "unknown")
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                await self.message(application, "First news")
+                await asyncio.wait_for(processing_first.wait(), timeout=2)
+                await self.command(application, "/settings")
+                await self.callback(application, "language:uk")
+                await self.message(application, "Second news", locale="en")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(application.user_data[42]["news_inbox"].pending, 2)
+            finally:
+                release_first.set()
+                await application.stop()
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("entirely in Russian", calls[0]["systemInstruction"]["parts"][0]["text"])
+        self.assertIn("entirely in Ukrainian", calls[1]["systemInstruction"]["parts"][0]["text"])
+        self.assertIn("Что произошло\nFirst news", request.replies[-2]["text"])
+        self.assertIn("Що сталося\nSecond news", request.replies[-1]["text"])

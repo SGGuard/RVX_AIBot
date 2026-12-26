@@ -2,9 +2,10 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import dataclass, field
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageOriginChannel, Update
-from telegram.constants import ChatType, MessageEntityType
+from telegram import Document, Message, PhotoSize, Update
+from telegram.constants import MessageEntityType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -13,40 +14,46 @@ from .locales import NEWS_COPY, NewsCopy
 from .news import NEWS_INPUT_LIMIT, GeminiNewsExplainer, NewsImage, NewsUnavailable
 
 logger = logging.getLogger("rvx_bot")
-INPUT_WINDOW_SECONDS = 300
 URL_PATTERN = re.compile(r"https?://|www\.", re.IGNORECASE)
 FORWARD_URL_PATTERN = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 ALBUM_WINDOW_SECONDS = 1
+ALBUM_DEDUP_SECONDS = 30
 IMAGE_LIMIT_BYTES = 2 * 1024 * 1024
 MAX_IMAGES = 2
+MAX_PENDING_PER_USER = 5
+MAX_PENDING_TOTAL = 32
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 PROVIDER_LANGUAGE = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}
 
 
-def retry_button(copy: NewsCopy) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton(copy.button, callback_data="news:open")]])
+@dataclass
+class Inbox:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pending: int = 0
+    albums: dict[str, list[Message]] = field(default_factory=dict)
+    recent_albums: dict[str, float] = field(default_factory=dict)
+
+    def merge_album_item(self, message: Message) -> bool:
+        album_id = message.media_group_id
+        if album_id is None:
+            return False
+        if album_id in self.albums:
+            messages = self.albums[album_id]
+            if len(messages) < 10 and all(item.message_id != message.message_id for item in messages):
+                messages.append(message)
+            return True
+        now = time.monotonic()
+        self.recent_albums = {
+            key: expires for key, expires in self.recent_albums.items() if expires > now
+        }
+        return album_id in self.recent_albums
 
 
-async def open_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def acknowledge_old_news_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    user_data = context.user_data
-    if query is None or user_data is None:
-        return
-    await query.answer()
-    message = query.message
-    if (
-        not isinstance(message, Message)
-        or message.chat.type != ChatType.PRIVATE
-        or message.chat.id != query.from_user.id
-    ):
-        return
-    copy = NEWS_COPY[await user_language(query.from_user, context)]
-    if user_data.get("news_busy"):
-        await message.reply_text(copy.busy)
-    elif context.bot_data.get("news_explainer") is None:
-        await message.reply_text(copy.unavailable)
-    else:
-        user_data["news_until"] = time.monotonic() + INPUT_WINDOW_SECONDS
-        await message.reply_text(copy.prompt.format(limit=NEWS_INPUT_LIMIT))
+    if query is not None:
+        copy = NEWS_COPY[await user_language(query.from_user, context)]
+        await query.answer(copy.automatic)
 
 
 async def receive_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -54,124 +61,102 @@ async def receive_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user_data = context.user_data
     if message is None or user_data is None:
         return
-    if isinstance(message.forward_origin, MessageOriginChannel):
-        await receive_forward(update, context, message, user_data)
-        return
-    if "news_until" not in user_data:
+    inbox = user_data.get("news_inbox")
+    if inbox is None:
+        inbox = user_data["news_inbox"] = Inbox()
+    if inbox.merge_album_item(message):
         return
     language = await user_language(update.effective_user, context)
     copy = NEWS_COPY[language]
-    if user_data["news_until"] <= time.monotonic():
-        user_data.pop("news_until")
-        await message.reply_text(copy.expired, reply_markup=retry_button(copy))
-        return
-    text = (message.text or "").strip()
-    if not text or len(text) > NEWS_INPUT_LIMIT:
-        await message.reply_text(copy.invalid_length.format(limit=NEWS_INPUT_LIMIT))
-        return
-    if URL_PATTERN.search(text) or any(
-        entity.type in {MessageEntityType.URL, MessageEntityType.TEXT_LINK}
-        for entity in message.entities
-    ):
-        await message.reply_text(copy.links)
-        return
-
-    user_data.pop("news_until")
     explainer = context.bot_data.get("news_explainer")
     if explainer is None:
-        await message.reply_text(copy.unavailable, reply_markup=retry_button(copy))
+        await message.reply_text(copy.unavailable)
         return
-    user_data["news_busy"] = True
-    context.application.create_task(
-        explain_news(message, text, language, copy, explainer, user_data),
-        update=update,
-    )
-
-
-async def receive_forward(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, message: Message, user_data: dict
-) -> None:
-    album_id = message.media_group_id
-    if album_id:
-        album = user_data.get("news_album")
-        if album is not None and album[0] == album_id:
-            if len(album[1]) < 10 and all(item.message_id != message.message_id for item in album[1]):
-                album[1].append(message)
-            return
-        recent = user_data.get("news_recent_album")
-        if recent is not None and recent[0] == album_id and time.monotonic() < recent[1]:
-            return
-    language = await user_language(update.effective_user, context)
-    copy = NEWS_COPY[language]
-    if user_data.get("news_busy"):
+    pending_total = context.bot_data.get("news_pending", 0)
+    if inbox.pending >= MAX_PENDING_PER_USER or pending_total >= MAX_PENDING_TOTAL:
         await message.reply_text(copy.busy)
-        return
-    explainer = context.bot_data.get("news_explainer")
-    if explainer is None:
-        await message.reply_text(copy.unavailable, reply_markup=retry_button(copy))
         return
 
     messages = [message]
-    if album_id:
-        user_data["news_album"] = (album_id, messages)
-    user_data.pop("news_until", None)
-    user_data["news_busy"] = True
+    if message.media_group_id:
+        inbox.albums[message.media_group_id] = messages
+    inbox.pending += 1
+    context.bot_data["news_pending"] = pending_total + 1
     context.application.create_task(
-        explain_news(message, "", language, copy, explainer, user_data, forwarded=messages),
+        process_news(messages, language, copy, explainer, inbox, context.bot_data),
         update=update,
     )
 
 
-async def explain_news(
-    message: Message,
-    text: str,
+async def process_news(
+    messages: list[Message],
     language: str,
     copy: NewsCopy,
     explainer: GeminiNewsExplainer,
-    user_data: dict,
-    *,
-    forwarded: list[Message] | None = None,
+    inbox: Inbox,
+    bot_data: dict,
 ) -> None:
+    first = messages[0]
+    album_id = first.media_group_id
     try:
-        images: tuple[NewsImage, ...] = ()
-        missing_image = False
-        if forwarded is not None:
-            if message.media_group_id:
+        async with inbox.lock:
+            if album_id:
                 await asyncio.sleep(ALBUM_WINDOW_SECONDS)
-                user_data.pop("news_album", None)
-                user_data["news_recent_album"] = (message.media_group_id, time.monotonic() + 30)
-            text = "\n\n".join(dict.fromkeys(filter(None, (
-                FORWARD_URL_PATTERN.sub("", item.text or item.caption or "").strip()
-                for item in forwarded
-            ))))
-            if len(text) > NEWS_INPUT_LIMIT:
-                await message.reply_text(copy.invalid_length.format(limit=NEWS_INPUT_LIMIT))
-                return
-            images, missing_image = await forwarded_images(forwarded)
-            if not text and not images:
-                await message.reply_text(copy.no_readable_source)
-                return
-        explanation = await explainer.explain(text, PROVIDER_LANGUAGE[language], images)
-        sections = (explanation.happened, explanation.matters, explanation.unknown)
-        reply = "\n\n".join(
-            f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)
+                inbox.albums.pop(album_id, None)
+                inbox.recent_albums[album_id] = time.monotonic() + ALBUM_DEDUP_SECONDS
+            await explain_news(messages, language, copy, explainer)
+    finally:
+        if album_id:
+            inbox.albums.pop(album_id, None)
+        inbox.pending -= 1
+        bot_data["news_pending"] -= 1
+
+
+async def explain_news(
+    messages: list[Message], language: str, copy: NewsCopy, explainer: GeminiNewsExplainer
+) -> None:
+    message = messages[0]
+    if message.text and not message.forward_origin and (
+        URL_PATTERN.search(message.text) or any(
+            entity.type in {MessageEntityType.URL, MessageEntityType.TEXT_LINK}
+            for entity in message.entities
         )
-        if missing_image:
-            reply += f"\n\n{copy.image_skipped}"
-        await message.reply_text(reply)
+    ):
+        await message.reply_text(copy.links)
+        return
+    text = "\n\n".join(dict.fromkeys(filter(None, (
+        FORWARD_URL_PATTERN.sub("", item.text or item.caption or "").strip()
+        for item in messages
+    ))))
+    if len(text) > NEWS_INPUT_LIMIT:
+        await message.reply_text(copy.invalid_length.format(limit=NEWS_INPUT_LIMIT))
+        return
+    images, missing_image = await message_images(messages)
+    if not text and not images:
+        await message.reply_text(copy.no_readable_source)
+        return
+    try:
+        explanation = await explainer.explain(text, PROVIDER_LANGUAGE[language], images)
     except NewsUnavailable as error:
         logger.warning("Gemini news explanation unavailable (%s).", error)
-        await message.reply_text(copy.unavailable, reply_markup=retry_button(copy))
-    finally:
-        user_data.pop("news_busy", None)
-        user_data.pop("news_album", None)
+        await message.reply_text(copy.unavailable)
+        return
+    sections = (explanation.happened, explanation.matters, explanation.unknown)
+    reply = "\n\n".join(
+        f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)
+    )
+    if missing_image:
+        reply += f"\n\n{copy.image_skipped}"
+    await message.reply_text(reply)
 
 
-async def forwarded_images(messages: list[Message]) -> tuple[tuple[NewsImage, ...], bool]:
+async def message_images(messages: list[Message]) -> tuple[tuple[NewsImage, ...], bool]:
     images = []
     missing_image = False
     for message in messages:
-        if not message.photo and not message.document:
+        if not message.photo and (
+            message.document is None or message.document.mime_type not in IMAGE_TYPES
+        ):
             continue
         if len(images) >= MAX_IMAGES:
             missing_image = True
@@ -197,7 +182,7 @@ async def forwarded_images(messages: list[Message]) -> tuple[tuple[NewsImage, ..
     return tuple(images), missing_image
 
 
-async def download_image(media) -> NewsImage | None:
+async def download_image(media: Document | PhotoSize) -> NewsImage | None:
     file = await media.get_file()
     size = file.file_size if file.file_size is not None else media.file_size
     if size is None or not 0 < size <= IMAGE_LIMIT_BYTES:

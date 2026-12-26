@@ -12,7 +12,7 @@ from .handlers import help_command, language_callback, settings_command, start
 from .language_store import LanguageStore
 from .locales import COPY, DEFAULT_LANGUAGE
 from .news import GeminiNewsExplainer
-from .news_handlers import open_news, receive_news
+from .news_handlers import acknowledge_old_news_button, receive_news
 
 logger = logging.getLogger("rvx_bot")
 
@@ -64,10 +64,10 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(
         language_callback, pattern=r"^language:(?:open|ru|uk|en)$"
     ))
-    application.add_handler(CallbackQueryHandler(open_news, pattern=r"^news:open$"))
+    application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE
-        & ((filters.TEXT & ~filters.COMMAND) | (filters.FORWARDED & (filters.PHOTO | filters.Document.IMAGE))),
+        & ((filters.TEXT & ~filters.COMMAND) | filters.CAPTION | filters.PHOTO | filters.Document.IMAGE),
         receive_news,
     ))
     application.add_error_handler(log_update_error)

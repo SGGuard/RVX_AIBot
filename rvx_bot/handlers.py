@@ -7,7 +7,7 @@ from telegram.constants import ChatType, ParseMode
 from telegram.ext import ContextTypes
 
 from .language_store import LanguageStore
-from .locales import COPY, LANGUAGE_NAMES, NEWS_COPY, language_from_telegram
+from .locales import COPY, LANGUAGE_NAMES, language_from_telegram
 
 WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
 
@@ -37,14 +37,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
-    if context.user_data is not None:
-        context.user_data.pop("news_until", None)
     language = await user_language(update.effective_user, context)
     copy = COPY[language]
     keyboard = None
     if message.chat.type == ChatType.PRIVATE:
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton(NEWS_COPY[language].button, callback_data="news:open")],
             [InlineKeyboardButton(copy.settings_button, callback_data="language:open")]
         ])
     caption = f"<b>RVX</b>\n\n{escape(copy.welcome)}"
