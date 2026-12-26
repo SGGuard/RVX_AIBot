@@ -5,13 +5,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import httpx
 from telegram import Update
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
-from rvx_bot.locales import COPY, LANGUAGE_NAMES
+from rvx_bot.locales import COPY, LANGUAGE_NAMES, NEWS_COPY
+from rvx_bot.news import GROQ_MODEL, GROQ_URL, NEWS_INPUT_LIMIT, GroqNewsExplainer
 
 
 class TelegramStub(BaseRequest):
@@ -67,6 +69,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_settings_repr_omits_token(self):
         self.assertNotIn("offline-placeholder", repr(Settings("offline-placeholder")))
+        self.assertNotIn("groq-placeholder", repr(Settings("bot", groq_api_key="groq-placeholder")))
 
     def test_railway_requires_volume_and_selects_its_database(self):
         env = {"TELEGRAM_BOT_TOKEN": "offline-placeholder", "RAILWAY_PROJECT_ID": "test"}
@@ -93,7 +96,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             application = build_application(Settings("1:offline-placeholder", self.db))
         return application, request, polling_request
 
-    async def command(self, application, command, *, user_id=42, locale="ru"):
+    async def message(self, application, text, *, user_id=42, locale="ru", entities=None):
         await application.process_update(Update.de_json({
             "update_id": 1,
             "message": {
@@ -101,10 +104,15 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 "date": 0,
                 "from": {"id": user_id, "is_bot": False, "first_name": "User", "language_code": locale},
                 "chat": {"id": user_id, "type": "private"},
-                "text": command,
-                "entities": [{"type": "bot_command", "offset": 0, "length": len(command)}],
+                "text": text,
+                "entities": entities or [],
             },
         }, application.bot))
+
+    async def command(self, application, command, *, user_id=42, locale="ru"):
+        await self.message(application, command, user_id=user_id, locale=locale, entities=[
+            {"type": "bot_command", "offset": 0, "length": len(command)},
+        ])
 
     async def callback(self, application, data, *, user_id=42, chat_id=42, from_photo=False):
         message = {"message_id": 10, "date": 0, "chat": {"id": chat_id, "type": "private"}}
@@ -138,7 +146,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["caption"], f"<b>RVX</b>\n\n{COPY['ru'].welcome}")
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertEqual(request.replies[0]["reply_markup"]["inline_keyboard"][0][0], {
+        keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(keyboard[0][0]["callback_data"], "news:open")
+        self.assertEqual(keyboard[1][0], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
         self.assertIn("/settings", request.replies[1]["text"])
@@ -210,3 +220,104 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("rvx_bot", level="ERROR") as logs:
             await log_update_error(None, context)
         self.assertEqual(logs.output, ["ERROR:rvx_bot:Telegram handler failed (RuntimeError)"])
+
+    async def test_news_rejects_invalid_input_and_analyzes_one_message(self):
+        calls = []
+
+        def groq(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "stop",
+                "message": {"content": json.dumps({
+                    "happened": "Событие", "matters": "Контекст", "unknown": "Детали",
+                })},
+            }]})
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(groq)) as client, application:
+            application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+            await application.start()
+            try:
+                await self.message(application, "Unsolicited message")
+                self.assertEqual(request.replies, [])
+                await self.callback(application, "news:open", from_photo=True)
+                self.assertIn("2000", request.replies[-1]["text"])
+
+                await self.message(application, "а" * (NEWS_INPUT_LIMIT + 1))
+                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["ru"].invalid_length.format(limit=2000))
+                await self.message(application, "https://example.invalid")
+                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["ru"].links)
+                await self.message(application, "Читать", entities=[{
+                    "type": "text_link", "offset": 0, "length": 6, "url": "https://example.invalid",
+                }])
+                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["ru"].links)
+                self.assertEqual(calls, [])
+
+                article = "а" * NEWS_INPUT_LIMIT
+                await self.message(application, article)
+                await self.message(application, "Second unsolicited message")
+            finally:
+                await application.stop()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["messages"][1], {"role": "user", "content": article})
+        self.assertEqual(calls[0]["model"], GROQ_MODEL)
+        self.assertEqual(request.replies[-1]["text"], (
+            "Что произошло\nСобытие\n\nПочему это важно\nКонтекст\n\nЧего пока не знаем\nДетали"
+        ))
+
+    async def test_news_provider_failure_is_localized_and_offers_manual_retry(self):
+        for failure in ("503", "timeout", "malformed"):
+            with self.subTest(failure=failure):
+                calls = []
+
+                def groq(request):
+                    calls.append(str(request.url))
+                    if failure == "timeout":
+                        raise httpx.ReadTimeout("internal timeout", request=request)
+                    if failure == "malformed":
+                        return httpx.Response(200, json={"unexpected": True})
+                    return httpx.Response(503, json={"error": "internal failure"})
+
+                application, request, _ = self.application()
+                async with httpx.AsyncClient(transport=httpx.MockTransport(groq)) as client, application:
+                    application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+                    await application.start()
+                    try:
+                        await self.callback(application, "language:uk")
+                        await self.callback(application, "news:open")
+                        await self.message(application, "Текст новини", locale="en")
+                    finally:
+                        await application.stop()
+                self.assertEqual(calls, [GROQ_URL])
+                self.assertEqual(request.replies[-1]["text"], NEWS_COPY["uk"].unavailable)
+                self.assertEqual(
+                    request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                    "news:open",
+                )
+                self.assertFalse(application.user_data[42].get("news_busy"))
+
+    async def test_news_uses_saved_language_for_prompt_and_headings(self):
+        languages = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}
+        for code, language in languages.items():
+            with self.subTest(code=code):
+                calls = []
+
+                def groq(request):
+                    calls.append(json.loads(request.content))
+                    return httpx.Response(200, json={"choices": [{
+                        "finish_reason": "stop",
+                        "message": {"content": '{"happened":"one","matters":"two","unknown":"three"}'},
+                    }]})
+
+                application, request, _ = self.application()
+                async with httpx.AsyncClient(transport=httpx.MockTransport(groq)) as client, application:
+                    application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+                    await application.start()
+                    try:
+                        await self.callback(application, f"language:{code}")
+                        await self.callback(application, "news:open")
+                        await self.message(application, "A news item", locale="de")
+                    finally:
+                        await application.stop()
+                self.assertIn(f"entirely in {language}", calls[0]["messages"][0]["content"])
+                self.assertEqual(request.replies[-1]["text"].splitlines()[::3], list(NEWS_COPY[code].headings))

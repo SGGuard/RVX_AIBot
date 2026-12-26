@@ -1,13 +1,18 @@
 import logging
 
+import httpx
 from telegram import BotCommand, Update
 from telegram.error import TelegramError
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
+from telegram.ext import (
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
+)
 
 from .config import ConfigurationError, Settings
 from .handlers import help_command, language_callback, settings_command, start
 from .language_store import LanguageStore
 from .locales import COPY, DEFAULT_LANGUAGE
+from .news import GroqNewsExplainer
+from .news_handlers import open_news, receive_news
 
 logger = logging.getLogger("rvx_bot")
 
@@ -34,8 +39,23 @@ async def register_commands(application: Application) -> None:
 def build_application(settings: Settings) -> Application:
     store = LanguageStore(settings.language_db)
     store.initialize()
+
+    async def initialize(application: Application) -> None:
+        await register_commands(application)
+        if settings.groq_api_key:
+            client = httpx.AsyncClient(
+                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                timeout=httpx.Timeout(8, connect=3),
+            )
+            application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+
+    async def close(application: Application) -> None:
+        explainer = application.bot_data.pop("news_explainer", None)
+        if explainer is not None:
+            await explainer.client.aclose()
+
     application = (
-        Application.builder().token(settings.telegram_token).post_init(register_commands).build()
+        Application.builder().token(settings.telegram_token).post_init(initialize).post_shutdown(close).build()
     )
     application.bot_data["language_store"] = store
     application.add_handler(CommandHandler("start", start))
@@ -43,6 +63,10 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("settings", settings_command, filters.ChatType.PRIVATE))
     application.add_handler(CallbackQueryHandler(
         language_callback, pattern=r"^language:(?:open|ru|uk|en)$"
+    ))
+    application.add_handler(CallbackQueryHandler(open_news, pattern=r"^news:open$"))
+    application.add_handler(MessageHandler(
+        filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, receive_news
     ))
     application.add_error_handler(log_update_error)
     return application

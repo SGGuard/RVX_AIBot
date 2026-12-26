@@ -61,3 +61,49 @@ COPY = {
 def language_from_telegram(code: str | None) -> str:
     language = (code or "").strip().lower().replace("_", "-").split("-", 1)[0]
     return language if language in COPY else DEFAULT_LANGUAGE
+
+
+@dataclass(frozen=True)
+class NewsCopy:
+    button: str
+    prompt: str
+    invalid_length: str
+    links: str
+    expired: str
+    busy: str
+    unavailable: str
+    headings: tuple[str, str, str]
+
+
+NEWS_COPY = {
+    "ru": NewsCopy(
+        "📰 Объяснить новость",
+        "Пришли одну новость текстом (до {limit} символов). Текст будет отправлен в Groq для разбора.",
+        "Пришли непустой текст до {limit} символов.",
+        "Пришли сам текст новости без ссылок.",
+        "Время ожидания истекло. Нажми «Объяснить новость» ещё раз.",
+        "Я ещё разбираю предыдущую новость.",
+        "Сейчас не удалось разобрать новость. Попробуй чуть позже.",
+        ("Что произошло", "Почему это важно", "Чего пока не знаем"),
+    ),
+    "uk": NewsCopy(
+        "📰 Пояснити новину",
+        "Надішли одну новину текстом (до {limit} символів). Текст буде надіслано до Groq для розбору.",
+        "Надішли непорожній текст до {limit} символів.",
+        "Надішли сам текст новини без посилань.",
+        "Час очікування минув. Натисни «Пояснити новину» ще раз.",
+        "Я ще розбираю попередню новину.",
+        "Зараз не вдалося розібрати новину. Спробуй трохи пізніше.",
+        ("Що сталося", "Чому це важливо", "Чого поки не знаємо"),
+    ),
+    "en": NewsCopy(
+        "📰 Explain a news item",
+        "Send one news item as text (up to {limit} characters). The text will be sent to Groq for analysis.",
+        "Send some text, up to {limit} characters.",
+        "Send the article text without links.",
+        "The request expired. Tap “Explain a news item” again.",
+        "I’m still working on the previous news item.",
+        "I couldn’t explain this news item right now. Try again in a moment.",
+        ("What happened", "Why it matters", "What we don’t know yet"),
+    ),
+}
