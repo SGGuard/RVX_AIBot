@@ -81,7 +81,8 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
         filters.ChatType.PRIVATE
-        & ((filters.TEXT & ~filters.COMMAND) | filters.CAPTION | filters.PHOTO | filters.Document.IMAGE),
+        & ~filters.COMMAND
+        & (filters.TEXT | filters.CAPTION | filters.PHOTO | filters.Document.IMAGE),
         receive_news,
     ))
     application.add_error_handler(log_update_error)

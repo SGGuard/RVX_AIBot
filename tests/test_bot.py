@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import httpx
 from telegram import Update
+from telegram.error import TimedOut
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
@@ -20,14 +21,28 @@ from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsE
 TEST_PHOTO = b"\xff\xd8\xffoffline-test"
 
 
-def gemini_response(happened, matters, unknown):
+def news_payload(happened, matters, unknown, *, crypto="not_established", stocks="not_established"):
+    def impact(relation):
+        return {"relation": relation, "mechanism": "Связь через ожидания по ставкам." if relation != "not_established" else ""}
+
+    return {
+        "kind": "news", "happened": happened, "matters": matters, "unknown": unknown,
+        "crypto": impact(crypto), "stocks": impact(stocks),
+    }
+
+
+def structured_response(payload):
     return httpx.Response(200, json={"candidates": [{
         "finishReason": "STOP",
         "content": {"parts": [
             {"thought": True, "text": "Private reasoning placeholder"},
-            {"text": json.dumps({"happened": happened, "matters": matters, "unknown": unknown})},
+            {"text": json.dumps(payload)},
         ]},
     }]})
+
+
+def gemini_response(happened, matters, unknown):
+    return structured_response(news_payload(happened, matters, unknown))
 
 
 class TelegramStub(BaseRequest):
@@ -273,6 +288,57 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await application.stop()
 
         self.assertEqual(replies, [(43, "sendPhoto"), (42, "sendMessage"), (42, "sendPhoto")])
+
+    async def test_start_falls_back_after_completed_news_and_keeps_navigation(self):
+        application, request, _ = self.application()
+        analyzed = asyncio.Queue()
+        calls = []
+        original_request = request.do_request
+        photo_failures = iter((True, True, False))
+
+        def gemini(call):
+            calls.append(json.loads(call.content)["contents"][0]["parts"][0]["text"])
+            return gemini_response("Событие", "Контекст", "Детали")
+
+        async def telegram(url, method, request_data=None, **timeouts):
+            endpoint = url.rsplit("/", 1)[-1]
+            if endpoint == "sendPhoto" and next(photo_failures):
+                raise TimedOut()
+            response = await original_request(url, method, request_data, **timeouts)
+            if endpoint == "sendMessage" and "Событие" in request_data.parameters["text"]:
+                analyzed.put_nowait(None)
+            return response
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            with patch.object(request, "do_request", side_effect=telegram):
+                await application.start()
+                try:
+                    for batch in (("Новость 1",), ("Новость 2", "Новость 3")):
+                        for article in batch:
+                            await self.message(application, article)
+                        for _ in batch:
+                            await asyncio.wait_for(analyzed.get(), timeout=2)
+                        await self.command(application, "/start")
+                        self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+                        self.assertEqual(
+                            request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                            "language:open",
+                        )
+                    await self.command(application, "/help")
+                    self.assertIn("/settings", request.replies[-1]["text"])
+                    await self.command(application, "/start")
+                    self.assertIn(COPY["ru"].welcome, request.replies[-1]["caption"])
+                    await self.command(application, "/settings")
+                    await self.callback(application, "menu:back")
+                    self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+                    await self.callback(application, "menu:bookmarks")
+                    await self.callback(application, "menu:back")
+                    self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+                    await self.command(application, "/unknown")
+                finally:
+                    await application.stop()
+        self.assertEqual(calls, ["Новость 1", "Новость 2", "Новость 3"])
 
     async def test_profile_languages_and_unsupported_locale(self):
         application, request, _ = self.application()
@@ -520,16 +586,17 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["contents"], [{"role": "user", "parts": [{"text": article}]}])
         self.assertIn(GEMINI_MODEL, GEMINI_URL)
         self.assertEqual(calls[0]["generationConfig"]["responseMimeType"], "application/json")
-        self.assertEqual(calls[0]["generationConfig"]["responseJsonSchema"]["required"], [
-            "happened", "matters", "unknown",
-        ])
+        schema = calls[0]["generationConfig"]["responseJsonSchema"]
+        self.assertEqual(schema["required"], ["kind"])
+        self.assertEqual(schema["properties"]["kind"]["enum"], ["news", "question", "education", "trade"])
         self.assertEqual([item["text"] for item in request.replies[:3]], [
             NEWS_COPY["ru"].invalid_length.format(limit=2000),
             "\n\n".join((NEWS_COPY["ru"].links_rejected.format(count=1), NEWS_COPY["ru"].links_send_text)),
             "\n\n".join((NEWS_COPY["ru"].links_rejected.format(count=1), NEWS_COPY["ru"].links_send_text)),
         ])
         self.assertEqual(request.replies[-1]["text"], (
-            "Что произошло\nСобытие\n\nПочему это важно\nКонтекст\n\nЧего пока не знаем\nДетали"
+            "Что произошло\nСобытие\n\nПочему это важно\nКонтекст\n\nЧего пока не знаем\nДетали\n\n"
+            "Влияние на рынки\nКриптовалюты — связь не установлена.\nФондовый рынок и индексы — связь не установлена."
         ))
 
     async def test_news_provider_failure_is_localized_and_offers_manual_retry(self):
@@ -630,6 +697,92 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             NEWS_COPY["ru"].links_unavailable.format(count=1), NEWS_COPY["ru"].links_send_text,
         )))
 
+    async def test_financial_and_general_message_formats_use_one_gemini_request_each(self):
+        cases = {
+            "NASA Voyager": (
+                news_payload("NASA сообщила о Voyager", "Научная миссия", "Детали обновления"),
+                "Криптовалюты — связь не установлена.\nФондовый рынок и индексы — связь не установлена.",
+            ),
+            "CPI США": (
+                news_payload("Опубликован CPI США", "Данные об инфляции", "Решение ФРС",
+                             crypto="indirect", stocks="indirect"),
+                "Криптовалюты — косвенное. Связь через ожидания по ставкам.",
+            ),
+            "Правила SEC": (
+                {
+                    **news_payload("SEC опубликовала правила", "Меняются условия для участников", "Срок вступления"),
+                    "crypto": {"relation": "direct", "mechanism": "Меняются требования к криптоплощадкам."},
+                },
+                "Криптовалюты — прямое. Меняются требования к криптоплощадкам.",
+            ),
+            "Металева і дерев’яна ручки: чому відчуваються по-різному?": (
+                {"kind": "question", "answer": "Метал швидше відводить тепло від руки."}, "Метал швидше",
+            ),
+            "What is a funding rate?": (
+                {"kind": "education", "answer": "A periodic payment between long and short positions."},
+                "A periodic payment",
+            ),
+            "На пол сайза, стоп в б/у": (
+                {"kind": "trade", "answer": "Автор предлагает половину объёма и стоп на цене входа. Комиссии остаются."},
+                NEWS_COPY["ru"].trade_note,
+            ),
+            "Робот 2,9 м поднимает 600 кг": (
+                news_payload("Робот поднимает 600 кг", "Грузоподъёмность не равна собственному весу", "Вес робота"),
+                "Грузоподъёмность не равна собственному весу",
+            ),
+            "Coinbase: трекеры показали переводы на $86 млн": (
+                news_payload("Трекеры показали переводы на $86 млн", "Подтверждения убытка нет", "Назначение переводов"),
+                "Подтверждения убытка нет",
+            ),
+            "Цена выросла с $0,80 до $1,00": (
+                news_payload("Цена выросла на 25%", "Разница $0,20", "Актив не указан"), "25%",
+            ),
+        }
+        locales = {
+            "Металева і дерев’яна ручки: чому відчуваються по-різному?": "uk",
+            "What is a funding rate?": "en",
+        }
+        calls = []
+
+        def gemini(request):
+            body = json.loads(request.content)
+            message = body["contents"][0]["parts"][0]["text"]
+            calls.append(message)
+            self.assertEqual(str(request.url), GEMINI_URL)
+            self.assertNotIn("tools", body)
+            prompt = body["systemInstruction"]["parts"][0]["text"]
+            self.assertIn("Classify and answer in this one response", prompt)
+            self.assertIn("causal links, or price forecasts", prompt)
+            return structured_response(cases[message][0])
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                for chat_id, message in enumerate(cases, start=100):
+                    await self.message(application, message, user_id=chat_id, locale=locales.get(message, "ru"))
+            finally:
+                await application.stop()
+
+        self.assertCountEqual(calls, list(cases))
+        self.assertEqual(len(request.replies), len(cases))
+        replies = {reply["chat_id"]: reply for reply in request.replies}
+        for chat_id, (message, (payload, expected)) in enumerate(cases.items(), start=100):
+            with self.subTest(message=message):
+                reply = replies[chat_id]
+                copy = NEWS_COPY[locales.get(message, "ru")]
+                self.assertIn(expected, reply["text"])
+                if payload["kind"] == "news":
+                    self.assertTrue(reply["text"].startswith(copy.headings[0] + "\n"))
+                    self.assertIn(copy.headings[3], reply["text"])
+                    self.assertIn(copy.market_labels[1], reply["text"])
+                else:
+                    self.assertTrue(reply["text"].startswith(payload["answer"]))
+                    for heading in copy.headings:
+                        self.assertNotIn(heading, reply["text"])
+                self.assertEqual(reply["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "book:save")
+
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
         languages = {"ru": "Russian", "uk": "Ukrainian", "en": "English"}
         for code, language in languages.items():
@@ -649,8 +802,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.message(application, "A news item", locale="de")
                     finally:
                         await application.stop()
-                self.assertIn(f"entirely in {language}", calls[0]["systemInstruction"]["parts"][0]["text"])
-                self.assertEqual(request.replies[-1]["text"].splitlines()[::3], list(NEWS_COPY[code].headings))
+                self.assertIn(f"user-facing text in {language}", calls[0]["systemInstruction"]["parts"][0]["text"])
+                sections = request.replies[-1]["text"].split("\n\n")
+                self.assertEqual([section.splitlines()[0] for section in sections], list(NEWS_COPY[code].headings))
 
     async def test_channel_forward_uses_saved_language_without_starting_a_session(self):
         for code, language in (("ru", "Russian"), ("uk", "Ukrainian")):
@@ -675,9 +829,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(calls[0]["contents"][0]["parts"], [{"text": "Private quote"}])
                 self.assertEqual(calls[1]["contents"][0]["parts"], [{"text": "English news"}])
-                self.assertIn(f"entirely in {language}", calls[1]["systemInstruction"]["parts"][0]["text"])
+                self.assertIn(f"user-facing text in {language}", calls[1]["systemInstruction"]["parts"][0]["text"])
                 self.assertIn("simple words for a beginner", calls[0]["systemInstruction"]["parts"][0]["text"])
-                self.assertEqual(request.replies[-1]["text"].splitlines()[::3], [
+                sections = request.replies[-1]["text"].split("\n\n")
+                self.assertEqual([section.splitlines()[0] for section in sections], [
                     *NEWS_COPY[code].headings, NEWS_COPY[code].links_rejected.format(count=1),
                 ])
 
@@ -757,7 +912,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 await application.stop()
 
         self.assertEqual(len(calls), 2)
-        self.assertIn("entirely in Russian", calls[0]["systemInstruction"]["parts"][0]["text"])
-        self.assertIn("entirely in Ukrainian", calls[1]["systemInstruction"]["parts"][0]["text"])
+        self.assertIn("user-facing text in Russian", calls[0]["systemInstruction"]["parts"][0]["text"])
+        self.assertIn("user-facing text in Ukrainian", calls[1]["systemInstruction"]["parts"][0]["text"])
         self.assertIn("Что произошло\nFirst news", request.replies[-2]["text"])
         self.assertIn("Що сталося\nSecond news", request.replies[-1]["text"])

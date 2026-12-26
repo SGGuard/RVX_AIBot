@@ -10,7 +10,7 @@ from telegram.ext import ContextTypes
 from .bookmark_handlers import save_keyboard
 from .handlers import user_language
 from .locales import NEWS_COPY, NewsCopy
-from .news import NEWS_INPUT_LIMIT, GeminiNewsExplainer, NewsImage, NewsUnavailable
+from .news import NEWS_INPUT_LIMIT, DirectAnswer, GeminiNewsExplainer, MarketImpact, NewsImage, NewsUnavailable
 from .news_urls import select_public_links, split_message_links
 
 logger = logging.getLogger("rvx_bot")
@@ -150,10 +150,17 @@ async def explain_news(
     if explanation is None:
         await message.reply_text("\n\n".join([*notes, copy.links_send_text]))
         return
-    sections = (explanation.happened, explanation.matters, explanation.unknown)
-    paragraphs = [
-        f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)
-    ]
+    if isinstance(explanation, DirectAnswer):
+        paragraphs = [explanation.text]
+        if explanation.kind == "trade":
+            paragraphs.append(copy.trade_note)
+    else:
+        markets = "\n".join(
+            market_line(label, impact, copy)
+            for label, impact in zip(copy.market_labels, (explanation.crypto, explanation.stocks))
+        )
+        sections = (explanation.happened, explanation.matters, explanation.unknown, markets)
+        paragraphs = [f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)]
     if missing_image:
         notes.append(copy.image_skipped)
     if result.sources:
@@ -163,6 +170,11 @@ async def explain_news(
         reply_markup=save_keyboard(language),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
+
+
+def market_line(label: str, impact: MarketImpact, copy: NewsCopy) -> str:
+    classification = f"{label} — {copy.market_relations[impact.relation]}."
+    return f"{classification} {impact.mechanism}" if impact.mechanism else classification
 
 
 async def message_images(messages: list[Message]) -> tuple[tuple[NewsImage, ...], bool]:
