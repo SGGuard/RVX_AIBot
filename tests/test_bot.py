@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import unittest
@@ -13,7 +14,19 @@ from telegram.request import BaseRequest
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
 from rvx_bot.locales import COPY, LANGUAGE_NAMES, NEWS_COPY
-from rvx_bot.news import GROQ_MODEL, GROQ_URL, NEWS_INPUT_LIMIT, GroqNewsExplainer
+from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsExplainer
+
+TEST_PHOTO = b"\xff\xd8\xffoffline-test"
+
+
+def gemini_response(happened, matters, unknown):
+    return httpx.Response(200, json={"candidates": [{
+        "finishReason": "STOP",
+        "content": {"parts": [
+            {"thought": True, "text": "Private reasoning placeholder"},
+            {"text": json.dumps({"happened": happened, "matters": matters, "unknown": unknown})},
+        ]},
+    }]})
 
 
 class TelegramStub(BaseRequest):
@@ -55,6 +68,14 @@ class TelegramStub(BaseRequest):
         elif endpoint == "setMyCommands":
             self.command_languages.append(request_data.parameters.get("language_code"))
             result = True
+        elif endpoint == "getFile":
+            file_id = request_data.parameters["file_id"]
+            result = {
+                "file_id": file_id, "file_unique_id": file_id,
+                "file_path": "photos/offline.jpg", "file_size": len(TEST_PHOTO),
+            }
+        elif endpoint == "offline.jpg":
+            return 200, TEST_PHOTO
         else:
             raise AssertionError(f"Unexpected Telegram endpoint: {endpoint}")
         return 200, json.dumps({"ok": True, "result": result}).encode()
@@ -69,7 +90,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_settings_repr_omits_token(self):
         self.assertNotIn("offline-placeholder", repr(Settings("offline-placeholder")))
-        self.assertNotIn("groq-placeholder", repr(Settings("bot", groq_api_key="groq-placeholder")))
+        self.assertNotIn("gemini-placeholder", repr(Settings("bot", gemini_api_key="gemini-placeholder")))
 
     def test_railway_requires_volume_and_selects_its_database(self):
         env = {"TELEGRAM_BOT_TOKEN": "offline-placeholder", "RAILWAY_PROJECT_ID": "test"}
@@ -113,6 +134,37 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.message(application, command, user_id=user_id, locale=locale, entities=[
             {"type": "bot_command", "offset": 0, "length": len(command)},
         ])
+
+    async def forward(
+        self, application, *, text=None, caption=None, photo=False, album=None, message_id=20,
+        size=len(TEST_PHOTO), kind="channel",
+    ):
+        origin = {"type": kind, "date": 1}
+        if kind == "channel":
+            origin.update({"chat": {"id": -10012345, "type": "channel"}, "message_id": message_id})
+        else:
+            origin["sender_user"] = {"id": 55, "is_bot": False, "first_name": "Sender"}
+        message = {
+            "message_id": message_id, "date": 1,
+            "from": {"id": 42, "is_bot": False, "first_name": "User", "language_code": "en"},
+            "chat": {"id": 42, "type": "private"},
+            "forward_origin": origin,
+        }
+        if text is not None:
+            message["text"] = text
+        if caption is not None:
+            message["caption"] = caption
+        if album is not None:
+            message["media_group_id"] = album
+        if photo:
+            message["photo"] = [{
+                "file_id": f"test-{message_id}", "file_unique_id": f"test-{message_id}",
+                "width": 160, "height": 90, "file_size": size,
+            }]
+        await application.process_update(Update.de_json({
+            "update_id": message_id,
+            "message": message,
+        }, application.bot))
 
     async def callback(self, application, data, *, user_id=42, chat_id=42, from_photo=False):
         message = {"message_id": 10, "date": 0, "chat": {"id": chat_id, "type": "private"}}
@@ -224,18 +276,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
     async def test_news_rejects_invalid_input_and_analyzes_one_message(self):
         calls = []
 
-        def groq(request):
+        def gemini(request):
             calls.append(json.loads(request.content))
-            return httpx.Response(200, json={"choices": [{
-                "finish_reason": "stop",
-                "message": {"content": json.dumps({
-                    "happened": "Событие", "matters": "Контекст", "unknown": "Детали",
-                })},
-            }]})
+            self.assertEqual(str(request.url), GEMINI_URL)
+            return gemini_response("Событие", "Контекст", "Детали")
 
         application, request, _ = self.application()
-        async with httpx.AsyncClient(transport=httpx.MockTransport(groq)) as client, application:
-            application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
             await application.start()
             try:
                 await self.message(application, "Unsolicited message")
@@ -259,28 +307,34 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await application.stop()
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0]["messages"][1], {"role": "user", "content": article})
-        self.assertEqual(calls[0]["model"], GROQ_MODEL)
+        self.assertEqual(calls[0]["contents"], [{"role": "user", "parts": [{"text": article}]}])
+        self.assertIn(GEMINI_MODEL, GEMINI_URL)
+        self.assertEqual(calls[0]["generationConfig"]["responseMimeType"], "application/json")
+        self.assertEqual(calls[0]["generationConfig"]["responseJsonSchema"]["required"], [
+            "happened", "matters", "unknown",
+        ])
         self.assertEqual(request.replies[-1]["text"], (
             "Что произошло\nСобытие\n\nПочему это важно\nКонтекст\n\nЧего пока не знаем\nДетали"
         ))
 
     async def test_news_provider_failure_is_localized_and_offers_manual_retry(self):
-        for failure in ("503", "timeout", "malformed"):
+        for failure in ("503", "429", "timeout", "malformed", "blocked"):
             with self.subTest(failure=failure):
                 calls = []
 
-                def groq(request):
+                def gemini(request):
                     calls.append(str(request.url))
                     if failure == "timeout":
                         raise httpx.ReadTimeout("internal timeout", request=request)
                     if failure == "malformed":
                         return httpx.Response(200, json={"unexpected": True})
-                    return httpx.Response(503, json={"error": "internal failure"})
+                    if failure == "blocked":
+                        return httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+                    return httpx.Response(int(failure), json={"error": "internal failure"})
 
                 application, request, _ = self.application()
-                async with httpx.AsyncClient(transport=httpx.MockTransport(groq)) as client, application:
-                    application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+                async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+                    application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
                     await application.start()
                     try:
                         await self.callback(application, "language:uk")
@@ -288,7 +342,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.message(application, "Текст новини", locale="en")
                     finally:
                         await application.stop()
-                self.assertEqual(calls, [GROQ_URL])
+                self.assertEqual(calls, [GEMINI_URL])
                 self.assertEqual(request.replies[-1]["text"], NEWS_COPY["uk"].unavailable)
                 self.assertEqual(
                     request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
@@ -302,16 +356,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(code=code):
                 calls = []
 
-                def groq(request):
+                def gemini(request):
                     calls.append(json.loads(request.content))
-                    return httpx.Response(200, json={"choices": [{
-                        "finish_reason": "stop",
-                        "message": {"content": '{"happened":"one","matters":"two","unknown":"three"}'},
-                    }]})
+                    return gemini_response("one", "two", "three")
 
                 application, request, _ = self.application()
-                async with httpx.AsyncClient(transport=httpx.MockTransport(groq)) as client, application:
-                    application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+                async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+                    application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
                     await application.start()
                     try:
                         await self.callback(application, f"language:{code}")
@@ -319,5 +370,75 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.message(application, "A news item", locale="de")
                     finally:
                         await application.stop()
-                self.assertIn(f"entirely in {language}", calls[0]["messages"][0]["content"])
+                self.assertIn(f"entirely in {language}", calls[0]["systemInstruction"]["parts"][0]["text"])
                 self.assertEqual(request.replies[-1]["text"].splitlines()[::3], list(NEWS_COPY[code].headings))
+
+    async def test_channel_forward_uses_saved_language_without_starting_a_session(self):
+        for code, language in (("ru", "Russian"), ("uk", "Ukrainian")):
+            with self.subTest(code=code):
+                calls = []
+
+                def gemini(request):
+                    calls.append(json.loads(request.content))
+                    return gemini_response("one", "two", "three")
+
+                application, request, _ = self.application()
+                async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+                    application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+                    await application.start()
+                    try:
+                        await self.callback(application, f"language:{code}")
+                        await self.forward(application, text="Private quote", kind="user")
+                        await self.forward(application, text="English news https://example.invalid")
+                    finally:
+                        await application.stop()
+
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["contents"][0]["parts"], [{"text": "English news"}])
+                self.assertIn(f"entirely in {language}", calls[0]["systemInstruction"]["parts"][0]["text"])
+                self.assertIn("simple words for a beginner", calls[0]["systemInstruction"]["parts"][0]["text"])
+                self.assertEqual(request.replies[-1]["text"].splitlines()[::3], list(NEWS_COPY[code].headings))
+
+    async def test_forwarded_photo_and_album_send_one_multimodal_request(self):
+        for kind in ("photo", "photo_only", "album", "oversized_photo"):
+            with self.subTest(kind=kind):
+                calls = []
+
+                def gemini(request):
+                    calls.append(json.loads(request.content))
+                    return gemini_response("one", "two", "three")
+
+                application, request, _ = self.application()
+                async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+                    application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+                    await application.start()
+                    try:
+                        if kind == "album":
+                            await self.forward(application, photo=True, album="test-album")
+                            await self.forward(
+                                application, photo=True, caption="Album news", album="test-album", message_id=21,
+                            )
+                            await self.forward(
+                                application, photo=True, caption="Album news", album="test-album", message_id=21,
+                            )
+                        elif kind == "oversized_photo":
+                            await self.forward(application, photo=True, caption="Caption", size=3 * 1024 * 1024)
+                        else:
+                            await self.forward(
+                                application, photo=True, caption=None if kind == "photo_only" else "Caption"
+                            )
+                    finally:
+                        await application.stop()
+
+                self.assertEqual(len(calls), 1)
+                parts = calls[0]["contents"][0]["parts"]
+                image = {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(TEST_PHOTO).decode()}}
+                if kind == "album":
+                    self.assertEqual(parts, [{"text": "Album news"}, image, image])
+                elif kind == "photo_only":
+                    self.assertEqual(parts, [image])
+                elif kind == "oversized_photo":
+                    self.assertEqual(parts, [{"text": "Caption"}])
+                    self.assertIn(NEWS_COPY["en"].image_skipped, request.replies[-1]["text"])
+                else:
+                    self.assertEqual(parts, [{"text": "Caption"}, image])

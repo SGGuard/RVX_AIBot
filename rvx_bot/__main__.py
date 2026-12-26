@@ -11,7 +11,7 @@ from .config import ConfigurationError, Settings
 from .handlers import help_command, language_callback, settings_command, start
 from .language_store import LanguageStore
 from .locales import COPY, DEFAULT_LANGUAGE
-from .news import GroqNewsExplainer
+from .news import GeminiNewsExplainer
 from .news_handlers import open_news, receive_news
 
 logger = logging.getLogger("rvx_bot")
@@ -42,12 +42,12 @@ def build_application(settings: Settings) -> Application:
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
-        if settings.groq_api_key:
+        if settings.gemini_api_key:
             client = httpx.AsyncClient(
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                timeout=httpx.Timeout(8, connect=3),
+                headers={"x-goog-api-key": settings.gemini_api_key},
+                timeout=httpx.Timeout(18, connect=3),
             )
-            application.bot_data["news_explainer"] = GroqNewsExplainer(client)
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
 
     async def close(application: Application) -> None:
         explainer = application.bot_data.pop("news_explainer", None)
@@ -66,7 +66,9 @@ def build_application(settings: Settings) -> Application:
     ))
     application.add_handler(CallbackQueryHandler(open_news, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, receive_news
+        filters.ChatType.PRIVATE
+        & ((filters.TEXT & ~filters.COMMAND) | (filters.FORWARDED & (filters.PHOTO | filters.Document.IMAGE))),
+        receive_news,
     ))
     application.add_error_handler(log_update_error)
     return application
