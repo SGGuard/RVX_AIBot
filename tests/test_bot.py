@@ -15,6 +15,8 @@ from telegram.request import BaseRequest
 
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
+from rvx_bot.lesson_handlers import COURSE_COPY
+from rvx_bot.lessons import LESSONS
 from rvx_bot.locales import BOOKMARK_COPY, COPY, LANGUAGE_NAMES, NEWS_COPY, ROADMAP_GROUPS, SECTION_LABELS
 from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsExplainer
 
@@ -251,7 +253,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 1])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 2])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -583,9 +585,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons"],
         }
         link_limits = {
             "ru": "Максимум две ссылки на сообщение.",
@@ -603,11 +605,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 1])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -626,6 +628,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         else:
                             self.assertIn(COPY[language].roadmap_intro, caption)
                             self.assertNotIn(SECTION_LABELS[language]["calculator"], caption)
+                            self.assertNotIn(SECTION_LABELS[language]["lessons"], caption)
                             for name, group in zip(COPY[language].roadmap_groups, ROADMAP_GROUPS):
                                 labels = ", ".join(SECTION_LABELS[language][item] for item in group)
                                 self.assertIn(f"<b>{name}</b>\n{labels}", caption)
@@ -669,6 +672,123 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.callback(application, "menu:help")
             self.assertIn(COPY["ru"].help_description, request.replies[-1]["text"])
         self.assertNotIn("sendMessage", request.endpoints)
+
+    def lesson_button(self, request, action):
+        keyboard = request.replies[-1]["reply_markup"]["inline_keyboard"]
+        return next(button for row in keyboard for button in row if button["callback_data"].endswith(f":{action}"))
+
+    async def tap_lesson(self, application, request, action, *, user_id=42, locale="ru"):
+        card = request.replies[-1]
+        await self.callback(
+            application, self.lesson_button(request, action)["callback_data"], user_id=user_id, chat_id=user_id,
+            locale=locale, from_photo="caption" in card, displayed=card,
+        )
+
+    async def test_five_lessons_and_two_questions_per_lesson_use_one_card_in_all_languages(self):
+        application, request, _ = self.application()
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
+        async with application:
+            for user_id, locale in enumerate(("ru", "uk", "en"), start=42):
+                copy = COURSE_COPY[locale]
+                with self.subTest(locale=locale):
+                    await self.callback(
+                        application, "menu:lessons", user_id=user_id, chat_id=user_id, locale=locale, from_photo=True,
+                    )
+                    self.assertIn(copy.title, request.replies[-1]["caption"])
+                    self.assertIn(copy.progress.format(done=0, total=5), request.replies[-1]["caption"])
+                    for done, (key, lesson) in enumerate(LESSONS.items(), start=1):
+                        localized = lesson.text[locale]
+                        await self.tap_lesson(application, request, f"open:{key}", user_id=user_id, locale=locale)
+                        self.assertIn(localized.title, request.replies[-1]["caption"])
+                        self.assertIn(localized.example, request.replies[-1]["caption"])
+                        await self.tap_lesson(application, request, "quiz", user_id=user_id, locale=locale)
+                        self.assertEqual(len(localized.questions), 2)
+                        for number, (question, right) in enumerate(zip(localized.questions, lesson.correct), start=1):
+                            current = request.replies[-1]
+                            self.assertIn(question.text, current["caption"])
+                            keyboard = current["reply_markup"]["inline_keyboard"]
+                            self.assertEqual([row[0]["text"] for row in keyboard[:3]], [
+                                f"{index}. {choice}" for index, choice in enumerate(question.choices, start=1)
+                            ])
+                            await self.tap_lesson(application, request, f"answer:{right}", user_id=user_id, locale=locale)
+                            self.assertIn(question.explanation, request.replies[-1]["caption"])
+                            action = "next" if number == 1 else "finish"
+                            await self.tap_lesson(application, request, action, user_id=user_id, locale=locale)
+                        self.assertIn(copy.progress.format(done=done, total=5), request.replies[-1]["caption"])
+                        await self.tap_lesson(application, request, "catalog", user_id=user_id, locale=locale)
+                        self.assertEqual(self.lesson_button(request, f"open:{key}")["text"], f"✅ {localized.title}")
+                    await self.tap_lesson(application, request, "open:crypto", user_id=user_id, locale=locale)
+                    await self.tap_lesson(application, request, "quiz", user_id=user_id, locale=locale)
+                    self.assertIn(copy.question.format(current=1, total=2), request.replies[-1]["caption"])
+                    await self.tap_lesson(application, request, "read", user_id=user_id, locale=locale)
+                    await self.tap_lesson(application, request, "catalog", user_id=user_id, locale=locale)
+                    await self.tap_lesson(application, request, "exit", user_id=user_id, locale=locale)
+                    self.assertIn(COPY[locale].welcome, request.replies[-1]["caption"])
+        self.assertEqual(set(request.endpoints), {"getMe", "answerCallbackQuery", "editMessageCaption"})
+        self.assertTrue(all(len(reply["caption"].encode("utf-16-le")) // 2 <= 1024 for reply in request.replies))
+        explainer.explain.assert_not_awaited()
+
+    async def test_lessons_retry_and_restore_partial_progress_after_restart_and_language_change(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.callback(application, "menu:lessons")
+            await self.tap_lesson(application, request, "open:crypto")
+            await self.tap_lesson(application, request, "quiz")
+            stale = self.lesson_button(request, "answer:0")["callback_data"]
+            await self.tap_lesson(application, request, "answer:2")
+            self.assertIn(COURSE_COPY["ru"].incorrect, request.replies[-1]["text"])
+            self.assertIn(LESSONS["crypto"].text["ru"].questions[0].explanation, request.replies[-1]["text"])
+            self.assertEqual(application.bot_data["lesson_store"].answers(42), {})
+            await self.callback(application, stale)
+            self.assertEqual(request.endpoints[-1], "answerCallbackQuery")
+            await self.tap_lesson(application, request, "retry")
+            await self.tap_lesson(application, request, "answer:0")
+            self.assertEqual(application.bot_data["lesson_store"].answers(42), {"crypto": {0}})
+
+            await self.callback(application, "menu:lessons", user_id=51, chat_id=51)
+            self.assertIn("Прогресс: 0/5", request.replies[-1]["text"])
+            self.assertEqual(application.bot_data["lesson_store"].answers(51), {})
+
+        restarted, request, _ = self.application()
+        async with restarted:
+            await self.callback(restarted, "language:uk")
+            await self.callback(restarted, "menu:lessons")
+            self.assertIn("Прогрес: 0/5", request.replies[-1]["text"])
+            await self.tap_lesson(restarted, request, "open:crypto")
+            await self.tap_lesson(restarted, request, "quiz")
+            self.assertIn("Запитання 2/2", request.replies[-1]["text"])
+            await self.tap_lesson(restarted, request, "answer:1")
+            await self.tap_lesson(restarted, request, "finish")
+            self.assertIn("Прогрес: 1/5", request.replies[-1]["text"])
+            await self.tap_lesson(restarted, request, "catalog")
+            self.assertTrue(self.lesson_button(request, "open:crypto")["text"].startswith("✅"))
+
+            await self.callback(restarted, "menu:lessons", user_id=51, chat_id=51)
+            self.assertIn("Прогресс: 0/5", request.replies[-1]["text"])
+        self.assertNotIn("sendMessage", request.endpoints)
+
+    async def test_news_remains_automatic_while_a_lesson_question_is_open(self):
+        calls = []
+
+        def gemini(request):
+            calls.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+            return gemini_response("Событие", "Контекст", "Детали")
+
+        application, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, application:
+            application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await application.start()
+            try:
+                await self.callback(application, "menu:lessons", from_photo=True)
+                await self.tap_lesson(application, request, "open:crypto")
+                await self.tap_lesson(application, request, "quiz")
+                await self.message(application, "Новость во время урока")
+            finally:
+                await application.stop()
+        self.assertEqual(calls, ["Новость во время урока"])
+        self.assertIn("Что произошло", request.replies[-1]["text"])
+        self.assertEqual(application.bot_data["lesson_store"].answers(42), {})
 
     def calculator_card(self, request, user_id=42):
         return next(
