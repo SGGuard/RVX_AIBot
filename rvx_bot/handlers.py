@@ -1,18 +1,21 @@
 import asyncio
 import logging
+import time
 from html import escape
 from pathlib import Path
 
-from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
+from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Message, Update, User
 from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
 from .language_store import LanguageStore
 from .locales import COPY, LANGUAGE_NAMES, SECTION_LABELS, SECTION_ROWS, language_from_telegram
+from .welcome_photo import WelcomePhoto
 
 WELCOME_IMAGE = Path(__file__).with_name("assets") / "welcome.png"
-WELCOME_PHOTO_TIMEOUT = 6
+WELCOME_PHOTO_TIMEOUT = 1.0
+WELCOME_UPLOAD_COOLDOWN = 30
 logger = logging.getLogger("rvx_bot")
 
 
@@ -104,21 +107,72 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
-    language = await user_language(update.effective_user, context)
-    keyboard = main_keyboard(language) if message.chat.type == ChatType.PRIVATE else None
-    caption = welcome(language)
+    started = time.monotonic()
     try:
-        with WELCOME_IMAGE.open("rb") as photo:
-            await asyncio.wait_for(
-                message.reply_photo(
-                    photo, caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
-                    write_timeout=WELCOME_PHOTO_TIMEOUT,
-                ),
-                timeout=WELCOME_PHOTO_TIMEOUT,
-            )
-    except (OSError, NetworkError, asyncio.TimeoutError) as error:
-        logger.info("Telegram start photo unavailable (%s); sending text.", type(error).__name__)
-        await message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        language = await user_language(update.effective_user, context)
+        keyboard = main_keyboard(language) if message.chat.type == ChatType.PRIVATE else None
+        caption = welcome(language)
+        cache = context.bot_data["welcome_photo"]
+        if await send_welcome_photo(message, context.bot.id, cache, caption, keyboard):
+            return
+        text_started = time.monotonic()
+        try:
+            await message.reply_text(caption, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        finally:
+            logger.info("Telegram start text duration_ms=%d", (time.monotonic() - text_started) * 1000)
+    finally:
+        logger.info("Telegram start duration_ms=%d", (time.monotonic() - started) * 1000)
+
+
+async def send_welcome_photo(
+    message: Message, bot_id: int, cache: WelcomePhoto, caption: str, keyboard: InlineKeyboardMarkup | None,
+) -> bool:
+    file_id = cache.file_id(bot_id)
+    if file_id is None:
+        if not cache.image or cache.uploading or time.monotonic() < cache.upload_after:
+            return False
+        cache.uploading = True
+    started = time.monotonic()
+    elapsed = None
+    outcome = "failed"
+    try:
+        sent = await asyncio.wait_for(
+            message.reply_photo(
+                file_id or InputFile(cache.image, filename="welcome.png"),
+                caption=caption, parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                write_timeout=WELCOME_PHOTO_TIMEOUT,
+            ),
+            timeout=WELCOME_PHOTO_TIMEOUT,
+        )
+    except (NetworkError, asyncio.TimeoutError) as error:
+        elapsed = time.monotonic() - started
+        outcome = type(error).__name__
+        if file_id is None:
+            cache.upload_after = time.monotonic() + WELCOME_UPLOAD_COOLDOWN
+        elif isinstance(error, BadRequest) and any(
+            marker in str(error).casefold()
+            for marker in ("file identifier", "file_id", "file id", "file reference", "file_reference", "file not found")
+        ):
+            await cache.remember(bot_id, None, replacing=file_id)
+        return False
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    else:
+        elapsed = time.monotonic() - started
+        outcome = "success"
+        if file_id is None and sent.photo:
+            await cache.remember(bot_id, sent.photo[-1].file_id)
+        return True
+    finally:
+        if file_id is None:
+            cache.uploading = False
+        if elapsed is None:
+            elapsed = time.monotonic() - started
+        logger.info(
+            "Telegram start photo mode=%s outcome=%s duration_ms=%d",
+            "cached" if file_id else "upload", outcome, elapsed * 1000,
+        )
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

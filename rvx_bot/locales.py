@@ -164,6 +164,7 @@ class NewsCopy:
     rate_limited: str
     busy: str
     unavailable: str
+    temporarily_unavailable: str
     no_readable_source: str
     image_skipped: str
     headings: tuple[str, str, str, str]
@@ -184,6 +185,7 @@ NEWS_COPY = {
         "Достигнут лимит запросов. Попробуй чуть позже.",
         "Очередь разбора заполнена. Пришли это сообщение ещё раз чуть позже.",
         "Сейчас не удалось разобрать сообщение. Пришли его ещё раз чуть позже.",
+        "Сервис разбора временно недоступен. Попробуй отправить сообщение чуть позже.",
         "Не удалось прочитать текст или фото. Пришли текст новости или обычное фото.",
         "Не все изображения удалось учесть в разборе.",
         ("Что произошло", "Почему это важно", "Чего пока не знаем", "Влияние на рынки"),
@@ -202,6 +204,7 @@ NEWS_COPY = {
         "Досягнуто ліміту запитів. Спробуй трохи пізніше.",
         "Черга розбору заповнена. Надішли це повідомлення ще раз трохи пізніше.",
         "Зараз не вдалося розібрати повідомлення. Надішли його ще раз трохи пізніше.",
+        "Сервіс розбору тимчасово недоступний. Спробуй надіслати повідомлення трохи пізніше.",
         "Не вдалося прочитати текст чи фото. Надішли текст новини або звичайне фото.",
         "Не всі зображення вдалося врахувати в розборі.",
         ("Що сталося", "Чому це важливо", "Чого поки не знаємо", "Вплив на ринки"),
@@ -220,6 +223,7 @@ NEWS_COPY = {
         "The request limit was reached. Try again in a moment.",
         "The explanation queue is full. Send this message again in a moment.",
         "I couldn’t explain that message right now. Send it again in a moment.",
+        "The analysis service is temporarily unavailable. Please try again in a moment.",
         "I couldn’t read any text or photo. Send the article text or a regular photo.",
         "Some images couldn’t be included in this explanation.",
         ("What happened", "Why it matters", "What we don’t know yet", "Market impact"),

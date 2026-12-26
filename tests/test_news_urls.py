@@ -135,9 +135,94 @@ class GeminiLinkTests(unittest.IsolatedAsyncioTestCase):
             result = await GeminiNewsExplainer(client).explain("Given text", "English", urls=(SOURCE,))
         self.assertEqual(result.sources, ())
         self.assertEqual(result.explanation.happened, "text only")
-        self.assertEqual([timeout for _, timeout in requests], [40, 20])
+        self.assertGreater(requests[0][1], 39)
+        self.assertLessEqual(requests[0][1], 40)
+        self.assertEqual(requests[1][1], 20)
         self.assertNotIn("tools", requests[1][0])
         self.assertEqual(requests[1][0]["contents"][0]["parts"], [{"text": "Given text"}])
+
+    async def test_503_retries_once_and_charges_both_requests_within_original_deadline(self):
+        requests = []
+
+        def respond(request):
+            requests.append(request.extensions["timeout"]["read"])
+            if len(requests) == 1:
+                return httpx.Response(503, json={"error": "private diagnostic"})
+            payload = {"kind": "education", "answer": "Periodic payments"}
+            return httpx.Response(200, json={"candidates": [{
+                "finishReason": "STOP", "content": {"parts": [{"text": json.dumps(payload)}]},
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            explainer = GeminiNewsExplainer(client)
+            with self.assertLogs("rvx_bot") as logs:
+                result = await explainer.explain("Private question", "English")
+
+        self.assertEqual(result.explanation.text, "Periodic payments")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(explainer.budget.requests), 2)
+        self.assertLessEqual(requests[0], 20)
+        self.assertLessEqual(requests[1], requests[0] - 1)
+        output = "\n".join(logs.output)
+        self.assertIn("Gemini request outcome=http_503 duration_ms=", output)
+        self.assertIn("Gemini request retry reason=http_503", output)
+        self.assertIn("Gemini request outcome=http_200 duration_ms=", output)
+        self.assertNotIn("Private question", output)
+        self.assertNotIn("private diagnostic", output)
+
+    async def test_gateway_errors_retry_at_most_once(self):
+        for status in (502, 503, 504):
+            with self.subTest(status=status):
+                requests = []
+
+                def respond(request):
+                    requests.append(request)
+                    return httpx.Response(status)
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                    explainer = GeminiNewsExplainer(client)
+                    with patch("rvx_bot.news.RETRY_DELAY", 0), self.assertRaisesRegex(
+                        NewsUnavailable, f"^http_{status}$",
+                    ):
+                        await explainer.explain("News", "English")
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(len(explainer.budget.requests), 2)
+
+    async def test_url_context_and_text_fallback_share_one_gateway_retry(self):
+        had_tools = []
+
+        def respond(request):
+            had_tools.append("tools" in json.loads(request.content))
+            if len(had_tools) == 2:
+                return httpx.Response(200, json={"candidates": [{}]})
+            return httpx.Response(503)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            explainer = GeminiNewsExplainer(client)
+            with patch("rvx_bot.news.RETRY_DELAY", 0), self.assertRaisesRegex(NewsUnavailable, "^http_503$"):
+                await explainer.explain("Given text", "English", urls=(SOURCE,))
+
+        self.assertEqual(had_tools, [True, True, False])
+        self.assertEqual(len(explainer.budget.requests), 3)
+
+    async def test_503_does_not_retry_when_remaining_deadline_or_budget_is_too_small(self):
+        for setting in ("deadline", "budget"):
+            with self.subTest(setting=setting):
+                requests = []
+
+                def respond(request):
+                    requests.append(request)
+                    return httpx.Response(503)
+
+                limit = patch("rvx_bot.news.TEXT_DEADLINE", 1.5) if setting == "deadline" else patch(
+                    "rvx_bot.news_budget.RPM_LIMIT", 1,
+                )
+                async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                    explainer = GeminiNewsExplainer(client)
+                    with limit, self.assertRaisesRegex(NewsUnavailable, "^http_503$"):
+                        await explainer.explain("News", "English")
+                self.assertEqual(len(requests), 1)
+                self.assertEqual(len(explainer.budget.requests), 1)
 
     async def test_429_sets_cooldown_without_retry(self):
         requests = []

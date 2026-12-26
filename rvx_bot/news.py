@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import json
+import logging
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -19,6 +21,11 @@ DIRECT_KINDS = ("question", "education", "trade")
 MARKET_RELATIONS = ("direct", "indirect", "not_established")
 TEXT_DEADLINE = 20
 LINK_DEADLINE = 40
+TRANSIENT_STATUSES = {502, 503, 504}
+RETRY_DELAY = 1.0
+MIN_RETRY_TIME = 1.0
+TEMPORARY_FAILURES = {f"http_{status}" for status in TRANSIENT_STATUSES} | {"retry_failed"}
+logger = logging.getLogger("rvx_bot")
 
 MARKET_SCHEMA = {
     "type": "object",
@@ -45,6 +52,15 @@ RESPONSE_SCHEMA = {
 
 class NewsUnavailable(RuntimeError):
     """The provider did not return a usable explanation."""
+
+
+@dataclass
+class RequestWindow:
+    deadline: float
+    retry_used: bool = False
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
 
 
 @dataclass(frozen=True)
@@ -90,21 +106,22 @@ class GeminiNewsExplainer:
         self, text: str, language: str, images: tuple[NewsImage, ...] = (), urls: tuple[str, ...] = ()
     ) -> NewsResult:
         timeout = LINK_DEADLINE if urls else TEXT_DEADLINE
+        window = RequestWindow(time.monotonic() + timeout)
         try:
-            return await asyncio.wait_for(self._explain(text, language, images, urls), timeout=timeout)
+            return await asyncio.wait_for(self._explain(text, language, images, urls, window), timeout=timeout)
         except httpx.HTTPStatusError as error:
             raise NewsUnavailable(f"http_{error.response.status_code}") from None
         except (httpx.TimeoutException, asyncio.TimeoutError):
-            raise NewsUnavailable("timeout") from None
+            raise NewsUnavailable("retry_failed" if window.retry_used else "timeout") from None
         except httpx.RequestError:
-            raise NewsUnavailable("network") from None
+            raise NewsUnavailable("retry_failed" if window.retry_used else "network") from None
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             raise NewsUnavailable("invalid_response") from None
 
     async def _explain(
-        self, text: str, language: str, images: tuple[NewsImage, ...], urls: tuple[str, ...]
+        self, text: str, language: str, images: tuple[NewsImage, ...], urls: tuple[str, ...], window: RequestWindow,
     ) -> NewsResult:
-        body = await self._generate(text, language, images, urls)
+        body = await self._generate(text, language, images, urls, window)
         candidates = body.get("candidates") or []
         candidate = candidates[0] if candidates else {}
         metadata = candidate.get("urlContextMetadata") or candidate.get("url_context_metadata")
@@ -113,7 +130,7 @@ class GeminiNewsExplainer:
             if not text and not images:
                 return NewsResult(None)
             # Discard anything the first response inferred about unread links.
-            body = await self._generate(text, language, images, ())
+            body = await self._generate(text, language, images, (), window)
             candidate = body["candidates"][0]
         if candidate.get("finishReason") != "STOP":
             raise NewsUnavailable("incomplete")
@@ -124,7 +141,7 @@ class GeminiNewsExplainer:
         return NewsResult(_parse_answer(payload), sources)
 
     async def _generate(
-        self, text: str, language: str, images: tuple[NewsImage, ...], urls: tuple[str, ...]
+        self, text: str, language: str, images: tuple[NewsImage, ...], urls: tuple[str, ...], window: RequestWindow,
     ) -> dict:
         instructions = (
             f"RVX is a financial learning assistant. Write all user-facing text in {language}, "
@@ -194,21 +211,57 @@ class GeminiNewsExplainer:
             2_048 + len(text.encode("utf-8")) + 6_000 * len(images) + URL_TOKEN_RESERVE * len(urls)
         )
         timeout = LINK_DEADLINE if urls else TEXT_DEADLINE
-        async with self.slots:
-            reservation = self.budget.reserve(estimate)
-            if reservation is None:
-                raise NewsUnavailable("rate_limit")
-            response = await self.client.post(
-                GEMINI_URL, json=request, timeout=httpx.Timeout(timeout, connect=3),
-            )
+        retrying_from = None
+        while True:
+            async with self.slots:
+                remaining = min(timeout, window.remaining())
+                if retrying_from is not None and remaining < MIN_RETRY_TIME:
+                    retrying_from.raise_for_status()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                reservation = self.budget.reserve(estimate)
+                if reservation is None:
+                    if retrying_from is not None:
+                        retrying_from.raise_for_status()
+                    raise NewsUnavailable("rate_limit")
+                if retrying_from is not None:
+                    logger.info("Gemini request retry reason=http_%d", retrying_from.status_code)
+                response = await self._post(request, remaining)
             if response.status_code == 429:
                 self.budget.wait_after_429(response.headers.get("Retry-After"))
+            if (
+                response.status_code in TRANSIENT_STATUSES
+                and not window.retry_used
+                and window.remaining() >= RETRY_DELAY + MIN_RETRY_TIME
+            ):
+                window.retry_used = True
+                retrying_from = response
+                await asyncio.sleep(RETRY_DELAY)
+                continue
             response.raise_for_status()
             body = response.json()
             self.budget.reconcile(reservation, body.get("usageMetadata"))
             if body.get("promptFeedback", {}).get("blockReason"):
                 raise NewsUnavailable("blocked")
             return body
+
+    async def _post(self, request: dict, remaining: float) -> httpx.Response:
+        started = time.monotonic()
+        outcome = "failed"
+        try:
+            response = await self.client.post(
+                GEMINI_URL, json=request, timeout=httpx.Timeout(remaining, connect=min(3, remaining)),
+            )
+            outcome = f"http_{response.status_code}"
+            return response
+        except httpx.RequestError as error:
+            outcome = type(error).__name__
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            logger.info("Gemini request outcome=%s duration_ms=%d", outcome, (time.monotonic() - started) * 1000)
 
 
 def _parse_answer(payload: dict) -> Explanation | DirectAnswer:
