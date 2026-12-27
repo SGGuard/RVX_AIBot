@@ -10,7 +10,7 @@ from .locales import SECTION_LABELS
 from .market import MarketCoin, MarketSnapshot, leaders
 
 
-MARKET_PATTERN = r"^(?:menu:market|market:(?:overview|gainers|losers|refresh:(?:overview|gainers|losers)))$"
+MARKET_PATTERN = r"^(?:menu:market|market:(?:overview|cached_overview|gainers|losers|refresh:(?:overview|gainers|losers)))$"
 OVERVIEW = (("bitcoin", "BTC"), ("ethereum", "ETH"), ("solana", "SOL"), ("binancecoin", "BNB"))
 ATTRIBUTION = '<a href="https://www.coingecko.com/en/api?utm_source=chatgpt.com">Data provided by CoinGecko</a>'
 
@@ -36,17 +36,17 @@ MARKET_COPY = {
     "ru": MarketCopy(
         "Обзор", "📈 Топ роста 24ч", "📉 Топ падения 24ч", "Обновить",
         "Цена", "Кап.", "Объём 24ч", "За 24ч", "Данные на", "Топ-100 по капитализации",
-        "⚠️ Данные устарели. Обновление недоступно.", "Рыночные данные пока недоступны.", "Нет активов для этого списка.",
+        "⚠️ Рыночные данные устарели.", "Рыночные данные пока недоступны.", "Нет активов для этого списка.",
     ),
     "uk": MarketCopy(
         "Огляд", "📈 Топ зростання 24г", "📉 Топ падіння 24г", "Оновити",
         "Ціна", "Кап.", "Обсяг 24г", "За 24г", "Дані на", "Топ-100 за капіталізацією",
-        "⚠️ Дані застаріли. Оновлення недоступне.", "Ринкові дані поки недоступні.", "Немає активів для цього списку.",
+        "⚠️ Ринкові дані застаріли.", "Ринкові дані поки недоступні.", "Немає активів для цього списку.",
     ),
     "en": MarketCopy(
         "Overview", "📈 Top gainers 24h", "📉 Top losers 24h", "Refresh",
         "Price", "Market cap", "24h volume", "24h", "Data as of", "Top 100 by market cap",
-        "⚠️ Stale data. An update is unavailable.", "Market data is currently unavailable.", "No assets match this list.",
+        "⚠️ Market data is stale.", "Market data is currently unavailable.", "No assets match this list.",
     ),
 }
 
@@ -55,7 +55,7 @@ def _local_number(value: str, language: str) -> str:
     return value if language == "en" else value.replace(",", " ").replace(".", ",")
 
 
-def _usd(value: float | None, language: str) -> str:
+def format_usd(value: float | None, language: str) -> str:
     if value is None:
         return "—"
     if abs(value) >= 1e15 or 0 < abs(value) < 0.01:
@@ -63,7 +63,7 @@ def _usd(value: float | None, language: str) -> str:
     return "$" + _local_number(f"{value:,.2f}", language)
 
 
-def _change(value: float | None, language: str) -> str:
+def format_change(value: float | None, language: str) -> str:
     if value is None:
         return "—"
     if abs(value) >= 100_000 or 0 < abs(value) < 0.01:
@@ -71,7 +71,7 @@ def _change(value: float | None, language: str) -> str:
     return _local_number(f"{value:+.2f}", language) + "%"
 
 
-def _updated(value: datetime | None) -> str:
+def format_updated(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M UTC") if value is not None else "—"
 
 
@@ -84,9 +84,9 @@ def _overview(coins: tuple[MarketCoin, ...], copy: MarketCopy, language: str) ->
             rows.append(f"<b>{symbol}</b> · —")
             continue
         rows.append(
-            f"<b>{symbol}</b> · {copy.price} {_usd(coin.price, language)} · {copy.change} {_change(coin.change, language)}\n"
-            f"{copy.cap} {_usd(coin.market_cap, language)} · {copy.volume} {_usd(coin.volume, language)}\n"
-            f"{copy.updated} {_updated(coin.updated)}"
+            f"<b>{symbol}</b> · {copy.price} {format_usd(coin.price, language)} · {copy.change} {format_change(coin.change, language)}\n"
+            f"{copy.cap} {format_usd(coin.market_cap, language)} · {copy.volume} {format_usd(coin.volume, language)}\n"
+            f"{copy.updated} {format_updated(coin.updated)}"
         )
     return rows
 
@@ -100,7 +100,7 @@ def _render_snapshot(snapshot: MarketSnapshot, screen: str, copy: MarketCopy, la
     rows.append(copy.scope)
     ranked = leaders(snapshot.coins, rising=screen == "gainers")
     rows.extend(
-        f"{index}. <b>{escape(coin.symbol)}</b> · {_change(coin.change, language)}\n{copy.updated} {_updated(coin.updated)}"
+        f"{index}. <b>{escape(coin.symbol)}</b> · {format_change(coin.change, language)}\n{copy.updated} {format_updated(coin.updated)}"
         for index, coin in enumerate(ranked, 1)
     )
     if not ranked:
@@ -120,10 +120,16 @@ async def market_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     end_calculator(context)
     language = await user_language(query.from_user, context)
     copy = MARKET_COPY[language]
-    screen = "overview" if query.data == "menu:market" else query.data.rsplit(":", 1)[-1]
+    cached_only = query.data == "market:cached_overview"
+    screen = "overview" if cached_only or query.data == "menu:market" else query.data.rsplit(":", 1)[-1]
     labels = {"overview": copy.overview, "gainers": copy.gainers, "losers": copy.losers}
     market = context.bot_data.get("market_data")
-    snapshot = await market.snapshot() if market is not None else MarketSnapshot()
+    if market is None:
+        snapshot = MarketSnapshot()
+    elif cached_only:
+        snapshot = market.cached_snapshot()
+    else:
+        snapshot = await market.snapshot()
     title = f"{SECTION_LABELS[language]['market']} · {labels[screen]}"
     text = "\n\n".join([f"<b>{escape(title)}</b>", *_render_snapshot(snapshot, screen, copy, language), ATTRIBUTION])
     keyboard = InlineKeyboardMarkup([
@@ -132,6 +138,7 @@ async def market_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             InlineKeyboardButton(copy.gainers, callback_data="market:gainers"),
             InlineKeyboardButton(copy.losers, callback_data="market:losers"),
         ],
+        [InlineKeyboardButton(f"⭐ {SECTION_LABELS[language]['watchlist']}", callback_data="watch:s:0")],
         [InlineKeyboardButton(copy.refresh, callback_data=f"market:refresh:{screen}"), *back_row(language)],
     ])
     await render_menu(query, message, text, keyboard)

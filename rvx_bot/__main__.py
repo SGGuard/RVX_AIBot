@@ -27,6 +27,8 @@ from .practice_handlers import PRACTICE_PATTERN, practice_callback
 from .practice_store import PracticeStore
 from .profile_handlers import profile_callback
 from .resource_handlers import RESOURCE_PATTERN, resource_callback
+from .watchlist_handlers import WATCHLIST_PATTERN, watchlist_callback
+from .watchlist_store import WatchlistStore
 from .welcome_photo import WelcomePhoto
 
 logger = logging.getLogger("rvx_bot")
@@ -60,6 +62,8 @@ def build_application(settings: Settings) -> Application:
     lessons.initialize()
     practice = PracticeStore(settings.language_db)
     practice.initialize()
+    watchlist = WatchlistStore(settings.language_db)
+    watchlist.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
@@ -95,6 +99,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["bookmark_store"] = bookmarks
     application.bot_data["lesson_store"] = lessons
     application.bot_data["practice_store"] = practice
+    application.bot_data["watchlist_store"] = watchlist
     application.bot_data["welcome_photo"] = WelcomePhoto(
         WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
     )
@@ -118,6 +123,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^menu:profile$"))
     application.add_handler(CallbackQueryHandler(resource_callback, pattern=RESOURCE_PATTERN))
     application.add_handler(CallbackQueryHandler(market_callback, pattern=MARKET_PATTERN))
+    application.add_handler(CallbackQueryHandler(watchlist_callback, pattern=WATCHLIST_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
