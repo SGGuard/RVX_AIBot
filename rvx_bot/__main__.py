@@ -34,6 +34,8 @@ from .practice_store import PracticeStore
 from .price_alerts import AlertMonitor
 from .profile_handlers import profile_callback
 from .resource_handlers import RESOURCE_PATTERN, resource_callback
+from .sec_edgar import SecReports
+from .stock_handlers import STOCK_PATTERN, stocks_callback
 from .trade_journal_handlers import JOURNAL_PATTERN, discard_journal_confirmation, journal_callback
 from .trade_journal_store import TradeJournalStore
 from .watchlist_handlers import WATCHLIST_PATTERN, watchlist_callback
@@ -82,6 +84,9 @@ def build_application(settings: Settings) -> Application:
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
+        if settings.sec_user_agent:
+            sec_client = httpx.AsyncClient(headers={"User-Agent": settings.sec_user_agent, "Accept": "application/json"})
+            application.bot_data["sec_reports"] = SecReports(sec_client)
         if settings.coingecko_api_key:
             market_client = httpx.AsyncClient(headers={"x-cg-demo-api-key": settings.coingecko_api_key})
             application.bot_data["market_client"] = market_client
@@ -105,6 +110,9 @@ def build_application(settings: Settings) -> Application:
 
     async def close(application: Application) -> None:
         await stop_alerts(application)
+        sec_reports = application.bot_data.pop("sec_reports", None)
+        if sec_reports is not None:
+            await sec_reports.client.aclose()
         market_client = application.bot_data.pop("market_client", None)
         if market_client is not None:
             application.bot_data.pop("market_data", None)
@@ -158,6 +166,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(portfolio_callback, pattern=PORTFOLIO_PATTERN))
     application.add_handler(CallbackQueryHandler(discard_journal_confirmation), group=-1)
     application.add_handler(CallbackQueryHandler(journal_callback, pattern=JOURNAL_PATTERN))
+    application.add_handler(CallbackQueryHandler(stocks_callback, pattern=STOCK_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(

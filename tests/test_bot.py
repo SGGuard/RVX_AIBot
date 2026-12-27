@@ -133,6 +133,19 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(settings.coingecko_api_key, "demo-offline-placeholder")
                 self.assertNotIn("demo-offline-placeholder", repr(settings))
 
+    def test_sec_contact_header_is_validated_and_omitted_from_repr(self):
+        for raw, usable in (
+            ("RVX_AIBot sec-contact@example.test", True), ("", False),
+            ("sec-contact@example.test", False), ("RVX_AIBot no-address", False),
+            ("RVX_AIBot\nInjected: sec-contact@example.test", False),
+        ):
+            with self.subTest(raw=raw), patch.dict(os.environ, {
+                "TELEGRAM_BOT_TOKEN": "offline", "SEC_EDGAR_USER_AGENT": raw,
+            }, clear=True):
+                settings = Settings.from_env()
+                self.assertEqual(settings.sec_user_agent, raw if usable else "")
+                self.assertNotIn("sec-contact@example.test", repr(settings))
+
     def test_railway_requires_volume_and_selects_its_database(self):
         env = {"TELEGRAM_BOT_TOKEN": "offline-placeholder", "RAILWAY_PROJECT_ID": "test"}
         with patch.dict(os.environ, env, clear=True):
@@ -150,13 +163,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.db = Path(directory.name) / "languages.db"
 
-    def application(self, *, preload_chat_id=None, coingecko_api_key=""):
+    def application(self, *, preload_chat_id=None, coingecko_api_key="", sec_user_agent=""):
         request = TelegramStub()
         polling_request = TelegramStub()
         builder = Application.builder().request(request).get_updates_request(polling_request)
         with patch.object(Application, "builder", return_value=builder):
             application = build_application(Settings(
-                "1:offline-placeholder", self.db, welcome_preload_chat_id=preload_chat_id, coingecko_api_key=coingecko_api_key,
+                "1:offline-placeholder", self.db, welcome_preload_chat_id=preload_chat_id,
+                coingecko_api_key=coingecko_api_key, sec_user_agent=sec_user_agent,
             ))
         return application, request, polling_request
 
@@ -263,7 +277,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2, 1])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -595,9 +609,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель", "📓 Дневник сделок"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель", "📓 Щоденник угод"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio", "📓 Trade journal"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель", "📓 Дневник сделок", "📈 Фондовый рынок"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель", "📓 Щоденник угод", "📈 Фондовий ринок"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio", "📓 Trade journal", "📈 Stock market"],
         }
         market_guide = {
             "ru": ("в списке наблюдения", "ценового уведомления", "Цены обновляются с задержкой", "уведомления могут прийти позже"),
@@ -620,11 +634,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2, 1])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio", "menu:journal"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio", "menu:journal", "menu:stocks"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -638,7 +652,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         if section == "guide":
                             self.assertIn(COPY[language].guide, caption)
                             self.assertIn(link_limits[language], caption)
-                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal"):
+                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal", "stocks"):
                                 self.assertIn(SECTION_LABELS[language][section], caption)
                             for detail in market_guide[language]:
                                 self.assertIn(detail, caption)
@@ -1430,6 +1444,73 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await AlertMonitor(alerts, application.bot_data["language_store"], market, bot).check_once()
                     self.assertEqual(bot.send_message.await_count, int(fresh))
                     self.assertEqual(len(calls), 1)
+
+    async def test_sec_filings_inline_card_in_three_languages_and_one_shared_cache(self):
+        from test_sec_edgar import SecCacheTests
+
+        contact_agent = "RVX_AIBot sec-contact@example.test"
+        app, request, _ = self.application(sec_user_agent=contact_agent)
+        calls = []
+
+        def respond(query):
+            calls.append(query)
+            return SecCacheTests.respond(query)
+
+        create_client = httpx.AsyncClient
+
+        def mocked_client(**kwargs):
+            return create_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        async with app:
+            with patch("rvx_bot.__main__.httpx.AsyncClient", side_effect=mocked_client):
+                await app.post_init(app)
+            client = app.bot_data["sec_reports"].client
+            try:
+                self.assertFalse(calls)
+                for user, (language, texts) in enumerate({
+                    "ru": ("Фондовый рынок", "Текущих цен акций", "Выручка", "Чистая прибыль", "Исходный 10-K"),
+                    "uk": ("Фондовий ринок", "Поточних цін акцій", "Виручка", "Чистий прибуток", "Початковий 10-K"),
+                    "en": ("Stock market", "Live share prices", "Revenue", "Net income", "Original 10-K"),
+                }.items(), 42):
+                    await self.callback(app, "language:" + language, user_id=user, chat_id=user, from_photo=True)
+                    await self.tap_lesson(app, request, "menu:back", user_id=user)
+                    await self.tap_lesson(app, request, "menu:stocks", user_id=user)
+                    index = request.replies[-1]
+                    self.assertIn(texts[0], index["caption"])
+                    buttons = [btn["text"] for row in index["reply_markup"]["inline_keyboard"][:-1] for btn in row]
+                    self.assertEqual(buttons, ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"])
+                    await self.tap_lesson(app, request, "stocks:AAPL", user_id=user)
+                    card = request.replies[-1]["caption"]
+                    for expected in (*texts[1:], "Apple Inc. · AAPL", "Nasdaq", "2022-09-25 → 2023-09-30",
+                                     "2023-11-03", "2024-02-02", "2024-01-29", "aapl-annual.htm",
+                                     "aapl-q.htm", "aapl-current.htm"):
+                        self.assertIn(expected, card)
+                    self.assertLessEqual(len(card.encode("utf-16-le")) // 2, 1024)
+                    self.assertNotIn(contact_agent, card)
+                    self.assertEqual(request.endpoints[-1], "editMessageCaption")
+                    await self.tap_lesson(app, request, "menu:stocks", user_id=user)
+                    await self.tap_lesson(app, request, "menu:back", user_id=user)
+                    self.assertIn(COPY[language].welcome, request.replies[-1]["caption"])
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(all(call.url.host == "data.sec.gov" and call.headers["user-agent"] == contact_agent for call in calls))
+                self.assertNotIn("sendMessage", request.endpoints)
+            finally:
+                await app.post_shutdown(app)
+                self.assertTrue(client.is_closed)
+
+    async def test_sec_filings_without_contact_and_malformed_company_choices(self):
+        app, request, _ = self.application()
+        async with app:
+            await app.post_init(app)
+            self.assertNotIn("sec_reports", app.bot_data)
+            await self.callback(app, "stocks:AAPL")
+            self.assertIn("Данные SEC EDGAR пока недоступны.", request.replies[-1]["text"])
+            replies = len(request.replies)
+            await self.callback(app, "stocks:ZZZZ")
+            self.assertEqual(len(request.replies), replies)
+            await self.tap_lesson(app, request, "menu:stocks")
+            await self.tap_lesson(app, request, "menu:back")
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
 
     async def test_market_without_configured_key_shows_unavailable_and_goes_back(self):
         application, request, _ = self.application()

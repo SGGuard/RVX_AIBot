@@ -41,7 +41,7 @@ COPY = {
         language_prompt="🌐 Выбери язык общения:",
         language_saved="✅ Язык сохранён.",
         guide=(
-            "📰 Отправь новость, пересланный пост, фото или публичную ссылку. RVX объяснит новость и её влияние на рынки. "
+            "📰 Отправь новость, пересланный пост, фото или публичную ссылку. "
             "Можно задать вопрос о финансах. Не все ссылки доступны для чтения. Максимум две ссылки на сообщение.\n"
             "🔖 Закладки — сохрани разбор, чтобы вернуться к нему.\n"
             "📚 Уроки и 🎯 Задания — изучай криптовалюты, торговлю и фондовый рынок, затем проверь себя.\n"
@@ -52,7 +52,8 @@ COPY = {
             "и задавай порог для ценового уведомления. Цены обновляются с задержкой. Бот проверяет пороги примерно раз в 10 минут, уведомления могут прийти позже.\n\n"
             "💼 Портфель — учитывай свои позиции, вложения и PnL.\n"
             "📓 Дневник сделок — записывай закрытые спотовые сделки.\n\n"
-            "Пример: «Инфляция в США замедлилась». Это может изменить ожидания по ставке и косвенно повлиять на рынки."
+            "📈 Фондовый рынок — отчётность SEC, без текущих цен акций.\n\n"
+            "Пример: «Инфляция в США замедлилась» может изменить ожидания по ставке."
         ),
         roadmap_intro="Эти функции запланированы и пока недоступны.",
         roadmap_groups=("Обучение", "Инструменты", "Личный кабинет"),
@@ -75,7 +76,7 @@ COPY = {
         language_prompt="🌐 Вибери мову спілкування:",
         language_saved="✅ Мову збережено.",
         guide=(
-            "📰 Надішли новину, пересланий допис, фото чи публічне посилання. RVX пояснить новину та її вплив на ринки. "
+            "📰 Надішли новину, пересланий допис, фото чи публічне посилання. "
             "Можна запитати про фінанси. Не всі посилання доступні для читання. Максимум два посилання на повідомлення.\n"
             "🔖 Закладки — збережи розбір, щоб повернутися до нього.\n"
             "📚 Уроки й 🎯 Завдання — вивчай криптовалюти, торгівлю та фондовий ринок, а потім перевір себе.\n"
@@ -86,7 +87,8 @@ COPY = {
             "та задавай поріг для цінового сповіщення. Ціни оновлюються із затримкою. Бот перевіряє пороги приблизно раз на 10 хвилин, сповіщення можуть надійти пізніше.\n\n"
             "💼 Портфель — обліковуй свої позиції, вкладення та PnL.\n"
             "📓 Щоденник угод — записуй закриті спотові угоди.\n\n"
-            "Приклад: «Інфляція у США сповільнилася». Це може вплинути на очікування щодо ставки."
+            "📈 Фондовий ринок — звітність SEC, без поточних цін акцій.\n\n"
+            "Приклад: «Інфляція сповільнилася» може змінити очікування щодо ставки."
         ),
         roadmap_intro="Ці функції заплановані й поки недоступні.",
         roadmap_groups=("Навчання", "Інструменти", "Особистий кабінет"),
@@ -120,6 +122,7 @@ COPY = {
             "Quotes may lag. The bot checks thresholds about every 10 minutes, and alerts may arrive later.\n\n"
             "💼 Portfolio — track your positions, cost, and PnL.\n"
             "📓 Trade journal — record closed spot trades.\n\n"
+            "📈 Stock market — SEC filings, without live share prices.\n\n"
             "Example: “U.S. inflation slows.” That could shift rate expectations and indirectly affect markets."
         ),
         roadmap_intro="These features are planned and aren’t available yet.",
@@ -140,7 +143,7 @@ SECTION_LABELS = {
         "lessons": "Уроки", "courses": "Курсы",
         "profile": "Профиль", "quests": "Задания",
         "stats": "Статистика", "leaderboard": "Рейтинг",
-        "market": "Рынок", "portfolio": "Портфель", "journal": "Дневник сделок", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
+        "market": "Рынок", "stocks": "Фондовый рынок", "portfolio": "Портфель", "journal": "Дневник сделок", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
         "calculator": "Калькулятор", "airdrops": "Аирдропы",
         "activities": "Активности", "history": "История",
     },
@@ -148,7 +151,7 @@ SECTION_LABELS = {
         "lessons": "Уроки", "courses": "Курси",
         "profile": "Профіль", "quests": "Завдання",
         "stats": "Статистика", "leaderboard": "Рейтинг",
-        "market": "Ринок", "portfolio": "Портфель", "journal": "Щоденник угод", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
+        "market": "Ринок", "stocks": "Фондовий ринок", "portfolio": "Портфель", "journal": "Щоденник угод", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
         "calculator": "Калькулятор", "airdrops": "Аірдропи",
         "activities": "Активності", "history": "Історія",
     },
@@ -156,7 +159,7 @@ SECTION_LABELS = {
         "lessons": "Lessons", "courses": "Courses",
         "profile": "Profile", "quests": "Exercises",
         "stats": "Stats", "leaderboard": "Leaderboard",
-        "market": "Market", "portfolio": "Portfolio", "journal": "Trade journal", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",
+        "market": "Market", "stocks": "Stock market", "portfolio": "Portfolio", "journal": "Trade journal", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",
         "calculator": "Calculator", "airdrops": "Airdrops",
         "activities": "Activities", "history": "History",
     },
