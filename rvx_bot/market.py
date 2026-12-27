@@ -115,6 +115,13 @@ class MarketData:
             return MarketSnapshot()
         return self._last
 
+    def cached_snapshot(self) -> MarketSnapshot:
+        now = time.monotonic()
+        snapshot = self._cached(now)
+        if snapshot.coins and now - self._received_at >= CACHE_SECONDS:
+            return MarketSnapshot(snapshot.coins, stale=True)
+        return snapshot
+
     async def snapshot(self) -> MarketSnapshot:
         # Other chats wait for the same refresh, then read its result.
         async with self._lock:

@@ -862,6 +862,142 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 await application.post_shutdown(application)
                 self.assertTrue(client.is_closed)
 
+    async def test_watchlist_navigation_reads_only_cached_quotes_and_keeps_delisted_selections(self):
+        from test_market import market_row
+        from rvx_bot.market import CACHE_SECONDS, MarketData
+
+        data = [market_row(f"sample-{index:02d}", 0.5, symbol="asset") for index in range(100)]
+        long_id = "a-long-coingecko-coin-identifier-" * 4
+        data[10] = market_row(long_id, 0.5, symbol="asset")
+        data[11] = market_row("giant", None, symbol="GIANT", current_price=None)
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json=data)
+
+        application, request, _ = self.application()
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
+        async with application, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            market = application.bot_data["market_data"] = MarketData(client)
+            await self.callback(application, "menu:market", from_photo=True)
+            self.assertEqual(len(requests), 1)
+            await self.tap_lesson(application, request, "watch:s:0")
+            self.assertIn("Список пока пуст.", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "watch:c:0")
+            first = request.replies[-1]
+            self.assertIn("1/10", first["caption"])
+            self.assertEqual(len(first["reply_markup"]["inline_keyboard"][:10]), 10)
+            await self.tap_lesson(application, request, "watch:c:1")
+            second = request.replies[-1]
+            self.assertIn("2/10", second["caption"])
+            rows = second["reply_markup"]["inline_keyboard"]
+            open_button = rows[0][0]
+            self.assertLessEqual(len(open_button["callback_data"].encode()), 64)
+            self.assertIn("ASSET · a-long", open_button["text"])
+            self.assertIn("GIANT", rows[1][0]["text"])
+            await self.tap_lesson(application, request, "watch:c:0")
+            self.assertIn("1/10", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "watch:c:1")
+            await self.tap_lesson(application, request, open_button["callback_data"])
+            card = request.replies[-1]
+            self.assertIn("Цена $20,25", card["caption"])
+            self.assertIn("Кап. $2", card["caption"])
+            self.assertIn("Объём 24ч $100", card["caption"])
+            self.assertIn("2026-10-02 13:00 UTC", card["caption"])
+            add_button = card["reply_markup"]["inline_keyboard"][0][0]
+            self.assertEqual(add_button["text"], "Добавить в список")
+            for _ in range(2):
+                await self.callback(application, add_button["callback_data"], from_photo=True, displayed=card)
+            self.assertEqual(application.bot_data["watchlist_store"].list_ids(42), [long_id])
+
+            await self.tap_lesson(application, request, "watch:c:1")
+            await self.tap_lesson(application, request, "watch:s:0")
+            self.assertIn("1/20", request.replies[-1]["caption"])
+            self.assertIn("$20,25 · +0,50%", request.replies[-1]["caption"])
+            self.assertIn("Data provided by CoinGecko", request.replies[-1]["caption"])
+
+            # Expired snapshots can inform the watchlist but navigation must not refresh them.
+            market._received_at -= CACHE_SECONDS + 1
+            market._retry_at -= CACHE_SECONDS + 1
+            await self.tap_lesson(application, request, "watch:c:0")
+            self.assertIn("Котировки устарели.", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "watch:s:0")
+            await self.tap_lesson(application, request, "market:cached_overview")
+            self.assertEqual(len(requests), 1)
+
+            data[10] = market_row("replacement", 0.5, symbol="asset")
+            await self.tap_lesson(application, request, "market:refresh:overview")
+            self.assertEqual(len(requests), 2)
+            await self.tap_lesson(application, request, "watch:s:0")
+            saved = request.replies[-1]
+            self.assertIn("Данные временно недоступны.", saved["caption"])
+            self.assertIn("1/20", saved["caption"])
+            open_saved = saved["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            await self.tap_lesson(application, request, open_saved)
+            self.assertIn("Данные временно недоступны.", request.replies[-1]["caption"])
+            self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["text"], "Удалить из списка")
+            self.assertEqual(len(requests), 2)
+            self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
+            explainer.explain.assert_not_awaited()
+
+        restarted, request, _ = self.application()
+        async with restarted:
+            await self.callback(restarted, "language:uk")
+            await self.tap_lesson(restarted, request, "menu:back")
+            await self.tap_lesson(restarted, request, "menu:market")
+            await self.tap_lesson(restarted, request, "watch:s:0")
+            self.assertIn("Список спостереження · 1/20", request.replies[-1]["text"])
+            self.assertIn("Дані тимчасово недоступні.", request.replies[-1]["text"])
+            await self.callback(restarted, "watch:s:0", user_id=51, chat_id=51, locale="en")
+            self.assertIn("Your watchlist is empty.", request.replies[-1]["text"])
+            await self.callback(restarted, open_saved, user_id=51, chat_id=51, locale="en")
+            self.assertIn("Watchlist · 0/20", request.replies[-1]["text"])
+            await self.callback(restarted, "watch:s:0")
+            await self.tap_lesson(restarted, request, open_saved)
+            remove = request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]
+            self.assertEqual(remove["text"], "Видалити зі списку")
+            await self.callback(restarted, remove["callback_data"], user_id=51, chat_id=42, locale="en")
+            self.assertEqual(restarted.bot_data["watchlist_store"].list_ids(42), [long_id])
+            await self.tap_lesson(restarted, request, remove["callback_data"])
+            self.assertIn("Список поки порожній.", request.replies[-1]["text"])
+            self.assertEqual(restarted.bot_data["watchlist_store"].list_ids(42), [])
+
+    async def test_watchlist_full_and_catalog_with_no_cached_data(self):
+        from test_market import market_row
+        from rvx_bot.market import MarketData
+
+        application, request, _ = self.application()
+        requests = []
+
+        def respond(query):
+            requests.append(query)
+            return httpx.Response(200, json=[market_row("candidate", 2)])
+
+        async with application, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            application.bot_data["market_data"] = MarketData(client)
+            await self.callback(application, "watch:c:0", locale="en")
+            self.assertIn("Refresh to load quotes", request.replies[-1]["text"])
+            self.assertEqual(len(requests), 0)
+            store = application.bot_data["watchlist_store"]
+            for index in range(20):
+                self.assertTrue(store.add(42, f"saved-{index:02d}"))
+            await self.callback(application, "menu:market", locale="en")
+            await self.tap_lesson(application, request, "watch:s:0", locale="en")
+            await self.tap_lesson(application, request, "watch:s:1", locale="en")
+            self.assertIn("2/2", request.replies[-1]["text"])
+            self.assertIn("Watchlist · 20/20", request.replies[-1]["text"])
+            await self.tap_lesson(application, request, "watch:c:0", locale="en")
+            button = request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]
+            await self.tap_lesson(application, request, button["callback_data"], locale="en")
+            add = request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]
+            self.assertEqual(add["text"], "Add to watchlist")
+            await self.tap_lesson(application, request, add["callback_data"], locale="en")
+            self.assertIn("Your watchlist already has 20 coins.", request.replies[-1]["text"])
+            self.assertNotIn("candidate", store.list_ids(42))
+            self.assertEqual(len(requests), 1)
+
     async def test_market_without_configured_key_shows_unavailable_and_goes_back(self):
         application, request, _ = self.application()
         async with application:
