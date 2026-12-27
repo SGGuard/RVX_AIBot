@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import unittest
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
@@ -16,6 +17,7 @@ from telegram.request import BaseRequest
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
 from rvx_bot.lesson_handlers import COURSE_COPY, MODULES
+from rvx_bot.lesson_store import LessonStore
 from rvx_bot.lessons import LESSONS
 from rvx_bot.locales import BOOKMARK_COPY, CALCULATOR_COPY, COPY, LANGUAGE_NAMES, NEWS_COPY, ROADMAP_GROUPS, SECTION_LABELS
 from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsExplainer
@@ -597,6 +599,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок"],
             "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market"],
         }
+        market_guide = {
+            "ru": ("в списке наблюдения", "ценового уведомления", "Цены обновляются с задержкой", "уведомления могут прийти позже"),
+            "uk": ("до списку спостереження", "цінового сповіщення", "Ціни оновлюються із затримкою", "сповіщення можуть надійти пізніше"),
+            "en": ("your watchlist", "a price alert", "Quotes may lag", "alerts may arrive later"),
+        }
         link_limits = {
             "ru": "Максимум две ссылки на сообщение.",
             "uk": "Максимум два посилання на повідомлення.",
@@ -631,8 +638,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         if section == "guide":
                             self.assertIn(COPY[language].guide, caption)
                             self.assertIn(link_limits[language], caption)
-                            for icon in ("📰", "📊", "🔖", "🎓"):
-                                self.assertIn(icon, caption)
+                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market"):
+                                self.assertIn(SECTION_LABELS[language][section], caption)
+                            for detail in market_guide[language]:
+                                self.assertIn(detail, caption)
                         else:
                             self.assertIn(COPY[language].roadmap_intro, caption)
                             self.assertNotIn(SECTION_LABELS[language]["calculator"], caption)
@@ -704,7 +713,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     card = request.replies[-1]
                     caption = card["caption"]
                     title, selected_language, lessons, bookmarks = labels
-                    for expected in (title, selected_language, "&lt;Eva&gt;", f"{lessons}: 0/10", f"{bookmarks}: 0"):
+                    for expected in (title, selected_language, "&lt;Eva&gt;", f"{lessons}: 0/15", f"{bookmarks}: 0"):
                         self.assertIn(expected, caption)
                     self.assertEqual(request.endpoints[-1], "editMessageCaption")
                     actions = [button["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for button in row]
@@ -728,8 +737,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.callback(application, "menu:profile", from_photo=True, first_name="Eva")
             caption = request.replies[-1]["caption"]
             for expected in (
-                "Имя: Eva", "Пройдено уроков: 5/10", "Основы криптовалют · 5/5",
-                "Основы торговли · 0/5", "Завершено модулей: 1/2", "Сохранено разборов: 2",
+                "Имя: Eva", "Пройдено уроков: 5/15", "Основы криптовалют · 5/5",
+                "Основы торговли · 0/5", "Завершено модулей: 1/3", "Сохранено разборов: 2",
             ):
                 self.assertIn(expected, caption)
             await self.tap_lesson(application, request, "menu:continue_learning")
@@ -754,7 +763,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.tap_lesson(application, request, "language:open")
             await self.tap_lesson(application, request, "language:uk")
             await self.callback(application, "menu:profile", from_photo=True)
-            self.assertIn("Пройдено уроків: 5/10", request.replies[-1]["caption"])
+            self.assertIn("Пройдено уроків: 5/15", request.replies[-1]["caption"])
             self.assertIn("Збережено розборів: 1", request.replies[-1]["caption"])
 
             replies_before = len(request.replies)
@@ -763,7 +772,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.endpoints[-1], "answerCallbackQuery")
             await self.callback(application, "menu:profile", user_id=51, chat_id=51, first_name="Alex", locale="en")
             profile = request.replies[-1]["text"]
-            for expected in ("Name: Alex", "Lessons completed: 0/10", "Saved analyses: 0"):
+            for expected in ("Name: Alex", "Lessons completed: 0/15", "Saved analyses: 0"):
                 self.assertIn(expected, profile)
 
     async def test_completed_profile_uses_catalog_totals_and_returns_to_module_picker(self):
@@ -776,13 +785,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         lessons.mark_correct(42, lesson_id, question)
             await self.callback(application, "menu:profile", locale="en")
             profile = request.replies[-1]["text"]
-            for expected in ("Lessons completed: 10/10", "Modules completed: 2/2", "Cryptocurrency basics · 5/5", "Trading basics · 5/5"):
+            for expected in ("Lessons completed: 15/15", "Modules completed: 3/3", "Cryptocurrency basics · 5/5", "Trading basics · 5/5", "Stock market basics · 5/5"):
                 self.assertIn(expected, profile)
             await self.tap_lesson(application, request, "menu:continue_learning", locale="en")
-            for module in ("crypto", "trading"):
+            for module in ("crypto", "trading", "stocks"):
                 self.assertTrue(self.lesson_button(request, f"module:{module}")["text"].endswith("5/5"))
             await self.tap_lesson(application, request, "menu:profile", locale="en")
-            self.assertIn("Lessons completed: 10/10", request.replies[-1]["text"])
+            self.assertIn("Lessons completed: 15/15", request.replies[-1]["text"])
 
     async def test_market_screens_use_one_shared_cache_and_the_current_language(self):
         from test_market import market_row
@@ -1241,10 +1250,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.tap_lesson(restarted, request, "menu:back")
             await self.tap_lesson(restarted, request, "menu:profile")
             self.assertIn("Виконано завдань: 1/5", request.replies[-1]["text"])
-            self.assertIn("Пройдено уроків: 1/10", request.replies[-1]["text"])
+            self.assertIn("Пройдено уроків: 1/15", request.replies[-1]["text"])
             await self.callback(restarted, "menu:profile", user_id=99, chat_id=99, locale="en")
             self.assertIn("Exercises completed: 0/5", request.replies[-1]["text"])
-            self.assertIn("Lessons completed: 0/10", request.replies[-1]["text"])
+            self.assertIn("Lessons completed: 0/15", request.replies[-1]["text"])
 
     def lesson_button(self, request, action):
         keyboard = request.replies[-1]["reply_markup"]["inline_keyboard"]
@@ -1261,7 +1270,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             locale=locale, from_photo="caption" in card, displayed=card,
         )
 
-    async def test_both_modules_use_one_card_in_all_three_languages(self):
+    async def test_all_modules_use_one_card_in_all_three_languages(self):
         application, request, _ = self.application()
         explainer = AsyncMock()
         application.bot_data["news_explainer"] = explainer
@@ -1273,7 +1282,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         application, "menu:lessons", user_id=user_id, chat_id=user_id, locale=locale, from_photo=True,
                     )
                     self.assertIn(copy.choose, request.replies[-1]["caption"])
-                    self.assertEqual(set(MODULES), {"crypto", "trading"})
+                    self.assertEqual(set(MODULES), {"crypto", "trading", "stocks"})
                     for module_id, module in MODULES.items():
                         self.assertEqual(len(module.lessons), 5)
                         self.assertEqual(self.lesson_button(request, f"module:{module_id}")["text"],
@@ -1283,20 +1292,20 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         for done, (key, lesson) in enumerate(module.lessons.items(), start=1):
                             localized = lesson.text[locale]
                             await self.tap_lesson(application, request, f"open:{key}", user_id=user_id, locale=locale)
-                            self.assertIn(localized.title, request.replies[-1]["caption"])
-                            self.assertIn(localized.explanation, request.replies[-1]["caption"])
-                            self.assertIn(localized.example, request.replies[-1]["caption"])
+                            self.assertIn(escape(localized.title), request.replies[-1]["caption"])
+                            self.assertIn(escape(localized.explanation), request.replies[-1]["caption"])
+                            self.assertIn(escape(localized.example), request.replies[-1]["caption"])
                             await self.tap_lesson(application, request, "quiz", user_id=user_id, locale=locale)
                             self.assertEqual(len(localized.questions), 2)
                             for number, (question, right) in enumerate(zip(localized.questions, lesson.correct), start=1):
                                 current = request.replies[-1]
-                                self.assertIn(question.text, current["caption"])
+                                self.assertIn(escape(question.text), current["caption"])
                                 keyboard = current["reply_markup"]["inline_keyboard"]
                                 self.assertEqual([row[0]["text"] for row in keyboard[:3]], [
                                     f"{index}. {choice}" for index, choice in enumerate(question.choices, start=1)
                                 ])
                                 await self.tap_lesson(application, request, f"answer:{right}", user_id=user_id, locale=locale)
-                                self.assertIn(question.explanation, request.replies[-1]["caption"])
+                                self.assertIn(escape(question.explanation), request.replies[-1]["caption"])
                                 action = "next" if number == 1 else "finish"
                                 await self.tap_lesson(application, request, action, user_id=user_id, locale=locale)
                             self.assertIn(copy.progress.format(done=done, total=5), request.replies[-1]["caption"])
@@ -1315,6 +1324,50 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(request.endpoints), {"getMe", "answerCallbackQuery", "editMessageCaption"})
         self.assertTrue(all(len(reply["caption"].encode("utf-16-le")) // 2 <= 1024 for reply in request.replies))
         explainer.explain.assert_not_awaited()
+
+    async def test_stock_lessons_preserve_previous_modules_and_resume_after_restart(self):
+        # Start with rows written in the pre-stock schema and with the original lesson IDs.
+        legacy = {"crypto": {0, 1}, "trade_spot": {0, 1}, "trade_funding": {0}}
+        store = LessonStore(self.db)
+        store.initialize()
+        for lesson_id, answers in legacy.items():
+            for answer in answers:
+                store.mark_correct(42, lesson_id, answer)
+        application, request, _ = self.application()
+        async with application:
+            await self.callback(application, "menu:lessons", from_photo=True)
+            for module, result in (("crypto", "1/5"), ("trading", "1/5"), ("stocks", "0/5")):
+                self.assertTrue(self.lesson_button(request, f"module:{module}")["text"].endswith(result))
+            for action in ("module:stocks", "open:stock_shares", "quiz", "answer:0"):
+                await self.tap_lesson(application, request, action)
+            self.assertIn(COURSE_COPY["ru"].incorrect, request.replies[-1]["caption"])
+            self.assertEqual(store.answers(42), legacy)
+            await self.tap_lesson(application, request, "retry")
+            await self.tap_lesson(application, request, "answer:1")
+            self.assertEqual(store.answers(42), {**legacy, "stock_shares": {0}})
+
+        restarted, request, _ = self.application()
+        async with restarted:
+            await self.callback(restarted, "language:uk")
+            await self.callback(restarted, "menu:lessons", locale="en")
+            for action in ("module:stocks", "open:stock_shares", "quiz"):
+                await self.tap_lesson(restarted, request, action)
+            self.assertIn("Запитання 2/2", request.replies[-1]["text"])
+            for action in ("answer:2", "finish", "catalog", "modules"):
+                await self.tap_lesson(restarted, request, action)
+            self.assertIn("Основи фондового ринку · 1/5", self.lesson_button(request, "module:stocks")["text"])
+            await self.tap_lesson(restarted, request, "exit")
+            await self.tap_lesson(restarted, request, "menu:profile")
+            profile = request.replies[-1]["text"]
+            for expected in (
+                "Пройдено уроків: 3/15", "Завершено модулів: 0/3", "Основи криптовалют · 1/5",
+                "Основи торгівлі · 1/5", "Основи фондового ринку · 1/5",
+            ):
+                self.assertIn(expected, profile)
+            self.assertEqual(store.answers(42), {**legacy, "stock_shares": {0, 1}})
+            await self.callback(restarted, "menu:profile", user_id=51, chat_id=51, locale="en")
+            self.assertIn("Stock market basics · 0/5", request.replies[-1]["text"])
+            self.assertNotIn("sendMessage", request.endpoints)
 
     async def test_lessons_retry_and_restore_partial_progress_after_restart_and_language_change(self):
         application, request, _ = self.application()
