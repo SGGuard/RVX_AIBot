@@ -1,6 +1,10 @@
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+_SEC_USER_AGENT = re.compile(r"[ -~]{1,120} [A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}")
 
 
 class ConfigurationError(ValueError):
@@ -15,6 +19,7 @@ class Settings:
     welcome_preload_chat_id: int | None = field(default=None, repr=False)
 
     coingecko_api_key: str = field(default="", repr=False)
+    sec_user_agent: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -23,6 +28,8 @@ class Settings:
             raise ConfigurationError("Set TELEGRAM_BOT_TOKEN before starting the bot.")
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         coingecko_key = os.environ.get("COINGECKO_API_KEY", "").strip()
+        raw_sec_agent = os.environ.get("SEC_EDGAR_USER_AGENT", "").strip()
+        sec_agent = raw_sec_agent if _SEC_USER_AGENT.fullmatch(raw_sec_agent) else ""
         raw_chat_id = os.environ.get("WELCOME_PRELOAD_CHAT_ID", "").strip()
         preload_chat_id = None
         if len(raw_chat_id) <= 16 and raw_chat_id.isascii() and raw_chat_id.isdecimal():
@@ -38,5 +45,5 @@ class Settings:
             language_db = cls.language_db
         return cls(
             token, language_db, gemini_api_key=gemini_key, welcome_preload_chat_id=preload_chat_id,
-            coingecko_api_key=coingecko_key,
+            coingecko_api_key=coingecko_key, sec_user_agent=sec_agent,
         )

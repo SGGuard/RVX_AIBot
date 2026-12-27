@@ -79,6 +79,7 @@ def main_keyboard(language: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(f"💼 {SECTION_LABELS[language]['portfolio']}", callback_data="menu:portfolio"),
             InlineKeyboardButton(f"📓 {SECTION_LABELS[language]['journal']}", callback_data="menu:journal"),
         ],
+        [InlineKeyboardButton(f"📈 {SECTION_LABELS[language]['stocks']}", callback_data="menu:stocks")],
     ])
 
 
