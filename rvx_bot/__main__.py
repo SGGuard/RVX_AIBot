@@ -34,6 +34,8 @@ from .practice_store import PracticeStore
 from .price_alerts import AlertMonitor
 from .profile_handlers import profile_callback
 from .resource_handlers import RESOURCE_PATTERN, resource_callback
+from .trade_journal_handlers import JOURNAL_PATTERN, journal_callback
+from .trade_journal_store import TradeJournalStore
 from .watchlist_handlers import WATCHLIST_PATTERN, watchlist_callback
 from .watchlist_store import WatchlistStore
 from .welcome_photo import WelcomePhoto
@@ -75,6 +77,8 @@ def build_application(settings: Settings) -> Application:
     alerts.initialize()
     portfolio = PortfolioStore(settings.language_db)
     portfolio.initialize()
+    journal = TradeJournalStore(settings.language_db)
+    journal.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
@@ -125,6 +129,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["watchlist_store"] = watchlist
     application.bot_data["alert_store"] = alerts
     application.bot_data["portfolio_store"] = portfolio
+    application.bot_data["trade_journal_store"] = journal
     application.bot_data["welcome_photo"] = WelcomePhoto(
         WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
     )
@@ -151,6 +156,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(alert_callback, pattern=ALERT_PATTERN))
     application.add_handler(CallbackQueryHandler(watchlist_callback, pattern=WATCHLIST_PATTERN))
     application.add_handler(CallbackQueryHandler(portfolio_callback, pattern=PORTFOLIO_PATTERN))
+    application.add_handler(CallbackQueryHandler(journal_callback, pattern=JOURNAL_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(

@@ -15,6 +15,7 @@ from .handlers import (
 from .locales import CALCULATOR_COPY, COPY, SECTION_LABELS
 from .market import CACHE_SECONDS, MarketCoin, MarketSnapshot
 from .market_handlers import ATTRIBUTION, MARKET_COPY, format_updated
+from .market_picker import market_coin_buttons, market_coin_label
 from .numeric_keypad import edit_number_buffer, keypad_rows, keypad_value
 from .portfolio import Holding, Valuation, portfolio_totals, position_value
 from .portfolio_copy import PORTFOLIO_COPY
@@ -31,10 +32,6 @@ PAGE_SIZE = 10
 
 def _button(label: str, action: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(label, callback_data=f"portfolio:{action}")
-
-
-def _label(coin_id: str, coin: MarketCoin | None) -> str:
-    return f"{coin.symbol[:16]} · {coin_id[:24]}" if coin is not None else coin_id[:32]
 
 
 def _decimal(value: Decimal, language: str, places: int) -> str:
@@ -104,7 +101,7 @@ def _summary(
         ))
         lines.append(copy.fees)
     entries = [
-        _button(_label(holding.coin_id, known.get(holding.coin_id)), f"view:{_coin_token(holding.coin_id)}")
+        _button(market_coin_label(holding.coin_id, known.get(holding.coin_id)), f"view:{_coin_token(holding.coin_id)}")
         for holding in holdings
     ]
     rows = _page_rows(entries, "page", page, lines)
@@ -135,10 +132,9 @@ def _catalog(
 ) -> tuple[list[str], list[list[InlineKeyboardButton]]]:
     lines = [f"<b>{MARKET_COPY[language].scope}</b>"]
     saved = {holding.coin_id for holding in holdings}
-    entries = [
-        _button(f"{'✓ ' if coin.id in saved else ''}{_label(coin.id, coin)}", f"pick:{_coin_token(coin.id)}")
-        for coin in known.values()
-    ]
+    entries = market_coin_buttons(
+        known.values(), lambda label, coin_id: _button(label, f"pick:{_coin_token(coin_id)}"), marked=saved,
+    )
     rows = _page_rows(entries, "catalog", page, lines)
     if not entries:
         lines.append(PORTFOLIO_COPY[language].no_catalog)
@@ -154,7 +150,7 @@ def _detail(
     price = coin.price if coin is not None else None
     valuation = position_value(holding, price)
     lines = [
-        f"<b>{escape(_label(holding.coin_id, coin))}</b>",
+        f"<b>{escape(market_coin_label(holding.coin_id, coin))}</b>",
         f"{copy.quantity}: {_decimal(holding.quantity, language, 12)}",
         f"{copy.buy_price}: {_amount(holding.buy_price, language, places=12)}",
         f"{copy.invested}: {_amount(valuation.invested, language)}",
@@ -202,7 +198,7 @@ def _editor(
 ) -> tuple[list[str], list[list[InlineKeyboardButton]]]:
     copy = PORTFOLIO_COPY[language]
     keypad = CALCULATOR_COPY[language]
-    lines = [f"<b>{escape(_label(draft.coin_id, coin))}</b>"]
+    lines = [f"<b>{escape(market_coin_label(draft.coin_id, coin))}</b>"]
     if draft.screen == "delete":
         lines.append(copy.confirm_question)
         rows = [[draft.button(copy.confirm_delete, "save")]]
