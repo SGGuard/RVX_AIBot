@@ -18,6 +18,7 @@ WELCOME_PHOTO_TIMEOUT = 1.0
 WELCOME_UPLOAD_COOLDOWN = 30
 WELCOME_PRELOAD_TIMEOUT = 30
 CALCULATOR_STATE = "calculator_input"
+ALERT_DRAFT = "alert_draft"
 logger = logging.getLogger("rvx_bot")
 
 
@@ -130,6 +131,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if message.chat.type == ChatType.PRIVATE:
         end_calculator(context)
+        if context.user_data is not None:
+            context.user_data.pop(ALERT_DRAFT, None)
     started = time.monotonic()
     try:
         language = await user_language(update.effective_user, context)

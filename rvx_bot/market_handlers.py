@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from html import escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -55,7 +56,7 @@ def _local_number(value: str, language: str) -> str:
     return value if language == "en" else value.replace(",", " ").replace(".", ",")
 
 
-def format_usd(value: float | None, language: str) -> str:
+def format_usd(value: float | Decimal | None, language: str) -> str:
     if value is None:
         return "—"
     if abs(value) >= 1e15 or 0 < abs(value) < 0.01:
@@ -139,6 +140,7 @@ async def market_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             InlineKeyboardButton(copy.losers, callback_data="market:losers"),
         ],
         [InlineKeyboardButton(f"⭐ {SECTION_LABELS[language]['watchlist']}", callback_data="watch:s:0")],
+        [InlineKeyboardButton(f"🔔 {SECTION_LABELS[language]['alerts']}", callback_data="alerts:list")],
         [InlineKeyboardButton(copy.refresh, callback_data=f"market:refresh:{screen}"), *back_row(language)],
     ])
     await render_menu(query, message, text, keyboard)

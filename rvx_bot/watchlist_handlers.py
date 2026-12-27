@@ -6,7 +6,8 @@ from html import escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from .handlers import end_calculator, private_menu_message, render_menu, user_language
+from .alert_text import ALERT_COPY
+from .handlers import ALERT_DRAFT, end_calculator, private_menu_message, render_menu, user_language
 from .locales import COPY, SECTION_LABELS
 from .market import MarketCoin, MarketSnapshot
 from .market_handlers import ATTRIBUTION, MARKET_COPY, format_change, format_updated, format_usd
@@ -132,7 +133,9 @@ def _coin_view(
         ])
     rows = []
     if coin_id in saved:
-        rows.append([_button(copy.remove, f"remove:{source}:{page}:{_coin_token(coin_id)}")])
+        token = _coin_token(coin_id)
+        rows.append([_button(copy.remove, f"remove:{source}:{page}:{token}")])
+        rows.append([InlineKeyboardButton(ALERT_COPY[language].set_alert, callback_data=f"alerts:new:{token}")])
     elif coin is not None:
         rows.append([_button(copy.add, f"add:{source}:{page}:{_coin_token(coin_id)}")])
     rows.append([_button(COPY[language].back_button, f"{source}:{page}")])
@@ -149,6 +152,8 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     end_calculator(context)
+    if context.user_data is not None:
+        context.user_data.pop(ALERT_DRAFT, None)
     language = await user_language(query.from_user, context)
     user_id = query.from_user.id
     market = context.bot_data.get("market_data")

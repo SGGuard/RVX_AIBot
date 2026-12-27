@@ -8,10 +8,11 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from .calculator import (
-    MAX_INPUT_LENGTH, MAX_PURCHASES, STEPS, average_purchase, format_value, parse_value, price_change, spot_trade,
+    MAX_PURCHASES, STEPS, average_purchase, format_value, parse_value, price_change, spot_trade,
 )
 from .handlers import CALCULATOR_STATE, end_calculator, main_keyboard, private_menu_message, user_language, welcome
 from .locales import CALCULATOR_COPY, COPY, SECTION_LABELS
+from .numeric_keypad import edit_number_buffer, keypad_rows, keypad_value
 
 
 CALCULATOR_PATTERN = r"^(?:menu:calculator$|calc:)"
@@ -94,13 +95,11 @@ async def _prompt(session: CalculatorSession, reply_to: Message, *, invalid: boo
             rows.append([session.button(copy.add, "add")])
         rows.append([session.button(copy.calculate, "result")])
     else:
-        separator = "." if language == "en" else ","
-        shown = session.buffer.replace(".", separator) or "—"
+        shown = keypad_value(session.buffer, language)
         prompt = f"{copy.fields[session.step()]}\n{copy.value}: {shown}"
         if invalid:
             prompt = f"{prompt}\n\n{copy.invalid}"
-        rows.extend([[session.button(digit, digit) for digit in row] for row in ("123", "456", "789")])
-        rows.append([session.button(separator, "decimal"), session.button("0", "0"), session.button("⌫", "delete")])
+        rows.extend(keypad_rows(language, session.button))
         rows.append([session.button(copy.next_button, "next")])
     rows.append([
         session.button(COPY[language].back_button, "back"),
@@ -165,14 +164,8 @@ async def _keypad(session: CalculatorSession, message: Message, action: str) -> 
         await _confirm(session, message)
         return
 
-    updated = session.buffer
-    if action == "delete":
-        updated = updated[:-1]
-    elif action == "decimal" and "." not in updated:
-        updated = f"{updated or '0'}."
-    elif len(action) == 1 and action in "0123456789":
-        updated = ("" if updated == "0" else updated) + action
-    if updated != session.buffer and len(updated) <= MAX_INPUT_LENGTH:
+    updated = edit_number_buffer(session.buffer, action)
+    if updated != session.buffer:
         session.buffer = updated
         await _prompt(session, message)
 
