@@ -21,6 +21,7 @@ CALCULATOR_STATE = "calculator_input"
 ALERT_DRAFT = "alert_draft"
 PORTFOLIO_DRAFT = "portfolio_draft"
 JOURNAL_DRAFT = "journal_draft"
+JOURNAL_DELETE = "journal_delete"
 logger = logging.getLogger("rvx_bot")
 
 
@@ -141,6 +142,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.user_data.pop(ALERT_DRAFT, None)
             context.user_data.pop(PORTFOLIO_DRAFT, None)
             context.user_data.pop(JOURNAL_DRAFT, None)
+            context.user_data.pop(JOURNAL_DELETE, None)
     started = time.monotonic()
     try:
         language = await user_language(update.effective_user, context)
@@ -264,6 +266,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if message is not None:
         if message.chat.type == ChatType.PRIVATE:
             end_calculator(context)
+            if context.user_data is not None:
+                context.user_data.pop(JOURNAL_DELETE, None)
         language = await user_language(update.effective_user, context)
         keyboard = InlineKeyboardMarkup([back_row(language)]) if message.chat.type == ChatType.PRIVATE else None
         await message.reply_text(help_text(language), reply_markup=keyboard)
@@ -272,6 +276,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message is not None:
         end_calculator(context)
+        if context.user_data is not None:
+            context.user_data.pop(JOURNAL_DELETE, None)
         language = await user_language(update.effective_user, context)
         await update.effective_message.reply_text(
             COPY[language].language_prompt, reply_markup=language_keyboard(language)

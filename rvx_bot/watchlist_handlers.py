@@ -26,7 +26,6 @@ class WatchlistCopy:
     empty: str
     unavailable: str
     cache_empty: str
-    stale: str
     limit: str
 
 
@@ -34,17 +33,17 @@ WATCHLIST_COPY = {
     "ru": WatchlistCopy(
         "Выбрать из топ-100", "Добавить в список", "Удалить из списка", "Список пока пуст.",
         "Данные временно недоступны.", "Чтобы загрузить котировки, вернись в обзор рынка и нажми «Обновить».",
-        "⚠️ Котировки устарели.", "В списке уже 20 монет. Удали одну, чтобы добавить новую.",
+        "В списке уже 20 монет. Удали одну, чтобы добавить новую.",
     ),
     "uk": WatchlistCopy(
         "Вибрати з топ-100", "Додати до списку", "Видалити зі списку", "Список поки порожній.",
         "Дані тимчасово недоступні.", "Щоб завантажити котирування, повернися до огляду ринку й натисни «Оновити».",
-        "⚠️ Котирування застаріли.", "У списку вже 20 монет. Видали одну, щоб додати нову.",
+        "У списку вже 20 монет. Видали одну, щоб додати нову.",
     ),
     "en": WatchlistCopy(
         "Choose from top 100", "Add to watchlist", "Remove from watchlist", "Your watchlist is empty.",
         "Data temporarily unavailable.", "Return to the market overview and select Refresh to load quotes.",
-        "⚠️ Showing stale quotes.", "Your watchlist already has 20 coins. Remove one to add another.",
+        "Your watchlist already has 20 coins. Remove one to add another.",
     ),
 }
 
@@ -65,7 +64,7 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
 
 
 def _list_view(
-    known: dict[str, MarketCoin], saved: list[str], source: str, page: int, language: str,
+    snapshot: MarketSnapshot, known: dict[str, MarketCoin], saved: list[str], source: str, page: int, language: str,
 ) -> tuple[list[str], list[list[InlineKeyboardButton]]]:
     copy = WATCHLIST_COPY[language]
     market_copy = MARKET_COPY[language]
@@ -86,7 +85,10 @@ def _list_view(
                 lines.append(f"<b>{name}</b> · {copy.unavailable}")
             else:
                 lines.append(f"<b>{name}</b> · {format_usd(coin.price, language)} · {format_change(coin.change, language)}")
-    timestamps = [known[coin_id].updated for coin_id in page_ids if coin_id in known and known[coin_id].updated is not None]
+    shown = [known[coin_id] for coin_id in page_ids if coin_id in known]
+    if snapshot.has_stale_quotes(shown):
+        lines.insert(1, market_copy.stale)
+    timestamps = [coin.updated for coin in shown if coin.updated is not None]
     if timestamps:
         first, last = min(timestamps), max(timestamps)
         interval = format_updated(first) if first == last else f"{format_updated(first)} → {format_updated(last)}"
@@ -116,7 +118,8 @@ def _list_view(
 
 
 def _coin_view(
-    coin_id: str, coin: MarketCoin | None, saved: list[str], source: str, page: int, language: str, limit_reached: bool,
+    snapshot: MarketSnapshot, coin_id: str, coin: MarketCoin | None, saved: list[str],
+    source: str, page: int, language: str, limit_reached: bool,
 ) -> tuple[list[str], list[list[InlineKeyboardButton]]]:
     copy = WATCHLIST_COPY[language]
     market = MARKET_COPY[language]
@@ -126,6 +129,8 @@ def _coin_view(
     if coin is None or all(value is None for value in (coin.price, coin.change, coin.market_cap, coin.volume)):
         lines.append(copy.unavailable)
     if coin is not None:
+        if snapshot.has_stale_quotes((coin,)):
+            lines.append(market.stale)
         lines.extend([
             f"{market.price} {format_usd(coin.price, language)} · {market.change} {format_change(coin.change, language)}",
             f"{market.cap} {format_usd(coin.market_cap, language)} · {market.volume} {format_usd(coin.volume, language)}",
@@ -164,14 +169,14 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     parts = query.data.split(":")
     if len(parts) == 3:
         _, source, page_text = parts
-        lines, rows = _list_view(known, saved, source, int(page_text), language)
+        lines, rows = _list_view(snapshot, known, saved, source, int(page_text), language)
     else:
         _, action, source, page_text, token = parts
         page = int(page_text)
         candidates = saved if source == "s" else dict.fromkeys([*known, *saved])
         coin_id = next((key for key in candidates if _coin_token(key) == token), None)
         if coin_id is None:
-            lines, rows = _list_view(known, saved, source, page, language)
+            lines, rows = _list_view(snapshot, known, saved, source, page, language)
         else:
             coin = known.get(coin_id)
             limit_reached = False
@@ -182,10 +187,8 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await asyncio.to_thread(store.remove, user_id, coin_id)
                 saved = await asyncio.to_thread(store.list_ids, user_id)
             if action == "remove" and (source == "s" or coin is None):
-                lines, rows = _list_view(known, saved, source, page, language)
+                lines, rows = _list_view(snapshot, known, saved, source, page, language)
             else:
-                lines, rows = _coin_view(coin_id, coin, saved, source, page, language, limit_reached)
-    if snapshot.stale:
-        lines.insert(1, WATCHLIST_COPY[language].stale)
+                lines, rows = _coin_view(snapshot, coin_id, coin, saved, source, page, language, limit_reached)
     text = "\n".join([*lines, "", ATTRIBUTION])
     await render_menu(query, message, text, InlineKeyboardMarkup(rows))
