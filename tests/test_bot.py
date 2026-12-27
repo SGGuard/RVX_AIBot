@@ -1763,6 +1763,88 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.tap_calculator(application, request, action, user_id)
         await self.tap_calculator(application, request, "next", user_id)
 
+    async def test_risk_calculator_three_languages_and_optional_inputs_in_the_same_card(self):
+        application, request, _ = self.application()
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
+        examples = {
+            "ru": ("Управление риском", "Количество монет: 2", "Чистая прибыль при тейке, USD: +20", "проскальзывания"),
+            "uk": ("Управління ризиком", "Кількість монет: 2", "Чистий прибуток за тейком, USD: +20", "прослизання"),
+            "en": ("Risk management", "Coin quantity: 2", "Net profit at take-profit, USD: +20", "slippage"),
+        }
+        async with application:
+            for user_id, (lang, expected) in enumerate(examples.items(), 42):
+                with self.subTest(language=lang):
+                    await self.callback(
+                        application, f"language:{lang}", user_id=user_id, chat_id=user_id, from_photo=True,
+                    )
+                    await self.callback(
+                        application, "menu:calculator", user_id=user_id, chat_id=user_id, from_photo=True, locale="en",
+                    )
+                    title = expected[0]
+                    self.assertEqual(self.calculator_button(request, "risk", user_id)["text"], title)
+                    await self.tap_calculator(application, request, "risk", user_id)
+                    for value in ("1000", "1", "100", "95", "110"):
+                        await self.enter_calculator_number(application, request, value, user_id)
+                    await self.tap_calculator(application, request, "skip", user_id)
+                    await self.tap_calculator(application, request, "next", user_id)
+                    card = self.calculator_card(request, user_id)
+                    for line in (*expected, "Risk/Reward: 1:2"):
+                        self.assertIn(line, card["caption"])
+                    self.assertEqual(self.calculator_button(request, "again", user_id)["text"], COPY[lang].back_button)
+                    await self.tap_calculator(application, request, "again", user_id)
+                    for operation in ("change", "spot", "average", "risk"):
+                        self.assertIn("calc:", self.calculator_button(request, operation, user_id)["callback_data"])
+            self.assertNotIn("sendMessage", request.endpoints)
+            self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
+            explainer.explain.assert_not_awaited()
+
+    async def test_risk_calculator_validates_stop_take_profit_and_fees_then_allows_skipping(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.callback(application, "menu:calculator", locale="en", from_photo=True)
+            await self.tap_calculator(application, request, "risk")
+            for value in ("1000", "5", "100"):
+                await self.enter_calculator_number(application, request, value)
+
+            await self.enter_calculator_number(application, request, "100")
+            self.assertIn("below the entry", request.replies[-1]["caption"])
+            self.assertIn(CALCULATOR_COPY["en"].invalid, request.replies[-1]["caption"])
+            for _ in range(3):
+                await self.tap_calculator(application, request, "delete")
+            await self.enter_calculator_number(application, request, "99")
+
+            await self.enter_calculator_number(application, request, "90")
+            self.assertIn("above the entry", request.replies[-1]["caption"])
+            self.assertIn(CALCULATOR_COPY["en"].invalid, request.replies[-1]["caption"])
+            await self.tap_calculator(application, request, "skip")
+            await self.tap_calculator(application, request, "back")
+            self.assertIn("Current value: —", request.replies[-1]["caption"])
+            await self.tap_calculator(application, request, "skip")
+
+            await self.enter_calculator_number(application, request, "100")
+            self.assertIn(CALCULATOR_COPY["en"].invalid, request.replies[-1]["caption"])
+            await self.tap_calculator(application, request, "skip")
+            await self.tap_calculator(application, request, "skip")
+            result = request.replies[-1]["caption"]
+            for expected in ("Risk budget, USD: 50", "Coin quantity: 10", "Loss if the stop fills, USD: 10",
+                             "The deposit limits the position size."):
+                self.assertIn(expected, result)
+            self.assertNotIn("Risk/Reward", result)
+
+    async def test_risk_calculator_displays_net_loss_when_take_is_above_entry_but_fees_consume_it(self):
+        application, request, _ = self.application()
+        async with application:
+            await self.callback(application, "menu:calculator", locale="en")
+            await self.tap_calculator(application, request, "risk")
+            for value in ("1000", "1", "100", "95", "101", "1", "1"):
+                await self.enter_calculator_number(application, request, value)
+            result = request.replies[-1]["text"]
+            self.assertIn("Coin quantity: 1.438848920863", result)
+            self.assertIn("Net profit at take-profit, USD: ≈−", result)
+            self.assertIn("The take-profit produces no net profit after fees.", result)
+            self.assertNotIn("Risk/Reward", result)
+
     async def test_calculator_price_and_spot_sessions_are_isolated_and_localized(self):
         application, request, _ = self.application()
         explainer = AsyncMock()

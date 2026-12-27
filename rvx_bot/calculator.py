@@ -11,10 +11,14 @@ _ZERO_FIELDS = _FEE_FIELDS | {"final", "sell"}
 _MIN_POSITIVE = Decimal("0.000000000001")
 _MAX_VALUE = Decimal("999999999999.999999999999")
 
+RISK_STEPS = ("deposit", "risk_percent", "entry", "stop", "take_profit", "buy_fee", "sell_fee")
+POSITION_DECIMALS = 12
+
 STEPS = {
     "change": ("initial", "final"),
     "spot": ("buy", "sell", "quantity", "buy_fee", "sell_fee"),
     "average": ("buy", "quantity"),
+    "risk": RISK_STEPS,
 }
 
 
@@ -47,6 +51,56 @@ class SpotResult:
     fees: Decimal
     pnl: Decimal
     roi: Decimal
+
+
+@dataclass(frozen=True)
+class RiskResult:
+    risk_budget: Decimal
+    quantity: Decimal
+    cost: Decimal
+    stop_loss: Decimal
+    profit: Decimal | None
+    reward_per_risk: Decimal | None
+    deposit_limited: bool
+
+
+def validate_risk_step(field: str, value: Decimal, entry: Decimal | None = None) -> None:
+    _require_value(value, field)
+    if field == "risk_percent" and value > 100:
+        raise ValueError("risk exceeds 100 percent")
+    if field in _FEE_FIELDS and value >= 100:
+        raise ValueError("fee must be less than 100 percent")
+    if entry is not None and field == "stop" and value >= entry:
+        raise ValueError("stop must be below entry")
+    if entry is not None and field == "take_profit" and value <= entry:
+        raise ValueError("take profit must be above entry")
+
+
+def risk_position(
+    deposit: Decimal, risk_percent: Decimal, entry: Decimal, stop: Decimal,
+    take_profit: Decimal | None = None, buy_fee: Decimal = Decimal(0), sell_fee: Decimal = Decimal(0),
+) -> RiskResult:
+    for field, value in zip(RISK_STEPS, (deposit, risk_percent, entry, stop, take_profit, buy_fee, sell_fee)):
+        if field != "take_profit" or value is not None:
+            validate_risk_step(field, value, entry)
+
+    with localcontext() as context:
+        context.prec = 80
+        risk_budget = deposit * risk_percent / 100
+        unit_cost = entry * (1 + buy_fee / 100)
+        sale_multiplier = 1 - sell_fee / 100
+        unit_loss = unit_cost - stop * sale_multiplier
+        # Take the integer floor of both limits in the smallest displayed unit.
+        # Rounding a divided result first could put it exactly on the next unit.
+        risk_units = risk_budget.scaleb(POSITION_DECIMALS) // unit_loss
+        deposit_units = deposit.scaleb(POSITION_DECIMALS) // unit_cost
+        quantity = min(risk_units, deposit_units).scaleb(-POSITION_DECIMALS)
+        cost = quantity * unit_cost
+        stop_loss = quantity * unit_loss
+        profit = quantity * (take_profit * sale_multiplier - unit_cost) if take_profit is not None else None
+        reward_per_risk = profit / stop_loss if profit is not None and profit > 0 else None
+        deposit_limited = deposit * unit_loss < risk_budget * unit_cost
+        return RiskResult(risk_budget, quantity, cost, stop_loss, profit, reward_per_risk, deposit_limited)
 
 
 @dataclass(frozen=True)
