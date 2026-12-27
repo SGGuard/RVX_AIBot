@@ -263,7 +263,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 1])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -595,9 +595,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio"],
         }
         market_guide = {
             "ru": ("в списке наблюдения", "ценового уведомления", "Цены обновляются с задержкой", "уведомления могут прийти позже"),
@@ -620,11 +620,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 1])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -638,7 +638,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         if section == "guide":
                             self.assertIn(COPY[language].guide, caption)
                             self.assertIn(link_limits[language], caption)
-                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market"):
+                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market", "portfolio"):
                                 self.assertIn(SECTION_LABELS[language][section], caption)
                             for detail in market_guide[language]:
                                 self.assertIn(detail, caption)
@@ -792,6 +792,138 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.lesson_button(request, f"module:{module}")["text"].endswith("5/5"))
             await self.tap_lesson(application, request, "menu:profile", locale="en")
             self.assertIn("Lessons completed: 15/15", request.replies[-1]["text"])
+
+    async def test_portfolio_keypad_values_edit_delete_refresh_and_cached_market_data(self):
+        from test_market import market_row
+        from rvx_bot.market import CACHE_SECONDS, MarketData
+
+        application, request, _ = self.application()
+        explainer = AsyncMock()
+        application.bot_data["news_explainer"] = explainer
+        requests = []
+
+        def respond(query):
+            from datetime import datetime, timezone
+
+            timestamp = datetime.now(timezone.utc).isoformat()
+            requests.append(query)
+            rows = [
+                market_row("bitcoin", 0, current_price=50000, symbol="BTC", last_updated=timestamp),
+                market_row("ethereum", 0, current_price=1800, symbol="ETH", last_updated=timestamp),
+            ]
+            rows.extend(market_row(f"test-{index}", 0) for index in range(9))
+            return httpx.Response(200, json=rows)
+
+        async with application, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            market = application.bot_data["market_data"] = MarketData(client)
+            await self.callback(application, "language:en", from_photo=True)
+            await self.tap_lesson(application, request, "menu:back")
+            await self.tap_lesson(application, request, "menu:portfolio")
+            self.assertIn("Your portfolio is empty.", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "portfolio:catalog:0")
+            self.assertIn("Open Market to load quotes.", request.replies[-1]["caption"])
+            self.assertEqual(requests, [])
+            await self.tap_lesson(application, request, "menu:market")
+            self.assertEqual(len(requests), 1)
+            await self.tap_lesson(application, request, "menu:back")
+            await self.tap_lesson(application, request, "menu:portfolio")
+            await self.tap_lesson(application, request, "portfolio:catalog:0")
+            self.assertIn("1/2", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "portfolio:catalog:1")
+            self.assertIn("2/2", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, "portfolio:catalog:0")
+            buttons = request.replies[-1]["reply_markup"]["inline_keyboard"]
+            btc, eth = (row[0]["callback_data"] for row in buttons[:2])
+            await self.tap_lesson(application, request, btc)
+            for action in ("0", "next"):
+                await self.tap_lesson(application, request, action)
+            self.assertIn(CALCULATOR_COPY["en"].invalid, request.replies[-1]["caption"])
+            for action in ("decimal", "0", "1", "next", "4", "0", "0", "0", "0", "next", "save"):
+                await self.tap_lesson(application, request, action)
+            self.assertIn("Value: $500", request.replies[-1]["caption"])
+            self.assertIn("+$100 (+25%)", request.replies[-1]["caption"])
+
+            await self.tap_lesson(application, request, "portfolio:catalog:0")
+            await self.tap_lesson(application, request, eth)
+            for action in ("2", "next", "2", "0", "0", "0", "next", "save"):
+                await self.tap_lesson(application, request, action)
+
+            for expected in ("Invested: $4400", "Value: $4100", "−$300 (≈−6.82%)", "Data as of", "Data provided by CoinGecko"):
+                self.assertIn(expected, request.replies[-1]["caption"])
+            rows = request.replies[-1]["reply_markup"]["inline_keyboard"]
+            open_btc, open_eth = (row[0]["callback_data"] for row in rows[:2])
+            await self.tap_lesson(application, request, open_eth)
+            for expected in ("Coin quantity: 2", "Average purchase price, USD: $2000", "Current price: $1800",
+                             "Value: $3600", "−$400 (−10%)"):
+                self.assertIn(expected, request.replies[-1]["caption"])
+
+            buttons = request.replies[-1]["reply_markup"]["inline_keyboard"][0]
+            edit, delete = (button["callback_data"] for button in buttons)
+            await self.tap_lesson(application, request, edit)
+            for action in ("delete", "1", "decimal", "5", "next", "next", "save"):
+                await self.tap_lesson(application, request, action)
+            store = application.bot_data["portfolio_store"]
+            self.assertEqual(str(store.holdings(42)[1].quantity), "1.5")
+
+            await self.tap_lesson(application, request, open_eth)
+            await self.tap_lesson(application, request, delete)
+            self.assertIn("Delete this position?", request.replies[-1]["caption"])
+            self.assertEqual(len(store.holdings(42)), 2)
+            stale = self.lesson_button(request, "save")["callback_data"]
+            await self.tap_lesson(application, request, open_eth)
+            await self.callback(application, stale, from_photo=True)
+            self.assertEqual(len(store.holdings(42)), 2)
+            await self.tap_lesson(application, request, delete)
+            await self.tap_lesson(application, request, "save")
+            self.assertEqual([entry.coin_id for entry in store.holdings(42)], ["bitcoin"])
+            market._received_at -= CACHE_SECONDS + 1
+            market._retry_at -= CACHE_SECONDS + 1
+            await self.tap_lesson(application, request, "portfolio:refresh")
+            self.assertIn("Some quotes are stale", request.replies[-1]["caption"])
+            await self.tap_lesson(application, request, open_btc)
+            self.assertIn("Current price: $50000", request.replies[-1]["caption"])
+            self.assertEqual(len(requests), 1)
+            self.assertNotIn("sendMessage", request.endpoints)
+            self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
+            explainer.explain.assert_not_awaited()
+
+    async def test_portfolio_missing_quote_language_restart_and_owner_boundaries(self):
+        from decimal import Decimal
+        from rvx_bot.market import MarketSnapshot, _parse_markets
+        from rvx_bot.portfolio import Holding
+        from test_market import market_row
+
+        app, request, _ = self.application()
+        async with app:
+            store = app.bot_data["portfolio_store"]
+            store.add(42, Holding("bitcoin", Decimal("0.01"), Decimal("40000")))
+            store.add(42, Holding("ethereum", Decimal("2"), Decimal("2000")))
+            await self.callback(app, "menu:portfolio")
+            self.assertIn("Итог неполный", request.replies[-1]["text"])
+            rows = request.replies[-1]["reply_markup"]["inline_keyboard"]
+            foreign = rows[1][0]["callback_data"]
+
+        restarted, request, _ = self.application()
+        cache = MarketSnapshot(_parse_markets([market_row("bitcoin", 0, symbol="BTC", current_price=50000)]))
+        market = Mock(cached_snapshot=Mock(return_value=cache))
+        market.snapshot = AsyncMock()
+        restarted.bot_data["market_data"] = market
+        async with restarted:
+            await self.callback(restarted, "language:uk")
+            await self.callback(restarted, "menu:portfolio")
+            summary = request.replies[-1]["text"]
+            for expected in ("Портфель · 2/20", "Вкладено: $4400", "Підсумок неповний", "За позиціями з котируваннями", "+$100 (+25%)"):
+                self.assertIn(expected, summary)
+            await self.tap_lesson(restarted, request, foreign)
+            self.assertIn("Котирування недоступне.", request.replies[-1]["text"])
+            self.assertNotIn("Поточна ціна: $0", request.replies[-1]["text"])
+            target = request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+            await self.callback(restarted, target, user_id=51, chat_id=42, locale="en")
+            self.assertEqual(request.endpoints[-1], "answerCallbackQuery")
+            await self.callback(restarted, target, user_id=51, chat_id=51, locale="en")
+            self.assertIn("Portfolio · 0/20", request.replies[-1]["text"])
+            self.assertEqual(len(restarted.bot_data["portfolio_store"].holdings(42)), 2)
+            market.snapshot.assert_not_awaited()
 
     async def test_market_screens_use_one_shared_cache_and_the_current_language(self):
         from test_market import market_row
