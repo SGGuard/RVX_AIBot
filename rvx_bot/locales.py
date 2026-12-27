@@ -44,7 +44,7 @@ COPY = {
             "📰 Отправь новость, пересланный пост, фото или публичную ссылку. "
             "Можно задать вопрос о финансах. Не все ссылки доступны для чтения. Максимум две ссылки на сообщение.\n"
             "🔖 Закладки — сохрани разбор, чтобы вернуться к нему.\n"
-            "📚 Уроки и 🎯 Задания — изучай криптовалюты, торговлю и фондовый рынок, затем проверь себя.\n"
+            "📚 В разделе «Уроки» есть Словарь. 🎯 Задания помогут проверить себя.\n"
             "👤 Профиль — смотри прогресс и число закладок.\n"
             "🧮 Калькулятор — изменение цены, спотовый PnL и средняя цена.\n"
             "📚 Ресурсы — открой проверенные сайты для справки и обучения.\n"
@@ -79,7 +79,7 @@ COPY = {
             "📰 Надішли новину, пересланий допис, фото чи публічне посилання. "
             "Можна запитати про фінанси. Не всі посилання доступні для читання. Максимум два посилання на повідомлення.\n"
             "🔖 Закладки — збережи розбір, щоб повернутися до нього.\n"
-            "📚 Уроки й 🎯 Завдання — вивчай криптовалюти, торгівлю та фондовий ринок, а потім перевір себе.\n"
+            "📚 У розділі «Уроки» є Словник. 🎯 Завдання допоможуть перевірити себе.\n"
             "👤 Профіль — переглядай прогрес і кількість закладок.\n"
             "🧮 Калькулятор — зміна ціни, спотовий PnL і середня ціна.\n"
             "📚 Ресурси — відкрий перевірені сайти для довідки й навчання.\n"
@@ -114,7 +114,7 @@ COPY = {
             "📰 Send news, a forwarded post, a photo, or a public link for a breakdown and possible market impact. "
             "You can also ask a finance question. Some links can’t be read. Send up to two links per message.\n"
             "🔖 Bookmarks — save a breakdown to revisit it.\n"
-            "📚 Lessons and 🎯 Exercises — learn about crypto, trading, and stocks, then test yourself.\n"
+            "📚 Find the Glossary in Lessons. 🎯 Try Exercises to test yourself.\n"
             "👤 Profile — see your progress and bookmark count.\n"
             "🧮 Calculator — work out price changes, spot trade results, or average purchase prices.\n"
             "📚 Resources — open reference and learning sites.\n"
@@ -140,7 +140,7 @@ ROADMAP_SECTIONS = frozenset(section for group in ROADMAP_GROUPS for section in 
 
 SECTION_LABELS = {
     "ru": {
-        "lessons": "Уроки", "courses": "Курсы",
+        "lessons": "Уроки", "glossary": "Словарь", "courses": "Курсы",
         "profile": "Профиль", "quests": "Задания",
         "stats": "Статистика", "leaderboard": "Рейтинг",
         "market": "Рынок", "stocks": "Фондовый рынок", "portfolio": "Портфель", "journal": "Дневник сделок", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
@@ -148,7 +148,7 @@ SECTION_LABELS = {
         "activities": "Активности", "history": "История",
     },
     "uk": {
-        "lessons": "Уроки", "courses": "Курси",
+        "lessons": "Уроки", "glossary": "Словник", "courses": "Курси",
         "profile": "Профіль", "quests": "Завдання",
         "stats": "Статистика", "leaderboard": "Рейтинг",
         "market": "Ринок", "stocks": "Фондовий ринок", "portfolio": "Портфель", "journal": "Щоденник угод", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
@@ -156,7 +156,7 @@ SECTION_LABELS = {
         "activities": "Активності", "history": "Історія",
     },
     "en": {
-        "lessons": "Lessons", "courses": "Courses",
+        "lessons": "Lessons", "glossary": "Glossary", "courses": "Courses",
         "profile": "Profile", "quests": "Exercises",
         "stats": "Stats", "leaderboard": "Leaderboard",
         "market": "Market", "stocks": "Stock market", "portfolio": "Portfolio", "journal": "Trade journal", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",

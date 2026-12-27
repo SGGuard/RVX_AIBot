@@ -16,6 +16,7 @@ from .bookmark_store import BookmarkStore
 from .calculator_handlers import CALCULATOR_PATTERN, calculator_callback
 from .chat_updates import ChatUpdateProcessor
 from .config import ConfigurationError, Settings
+from .glossary_handlers import GLOSSARY_PATTERN, glossary_callback
 from .handlers import (
     WELCOME_IMAGE, help_command, language_callback, menu_callback, preload_welcome, settings_command, start,
 )
@@ -157,6 +158,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(bookmarks_callback, pattern=BOOKMARK_PATTERN))
     application.add_handler(CallbackQueryHandler(calculator_callback, pattern=CALCULATOR_PATTERN))
     application.add_handler(CallbackQueryHandler(lessons_callback, pattern=LESSON_PATTERN))
+    application.add_handler(CallbackQueryHandler(glossary_callback, pattern=GLOSSARY_PATTERN))
     application.add_handler(CallbackQueryHandler(practice_callback, pattern=PRACTICE_PATTERN))
     application.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^menu:profile$"))
     application.add_handler(CallbackQueryHandler(resource_callback, pattern=RESOURCE_PATTERN))
