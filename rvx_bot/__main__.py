@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from contextlib import suppress
 
 import httpx
 from telegram import BotCommand, Update
@@ -7,6 +9,8 @@ from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
 )
 
+from .alert_handlers import ALERT_PATTERN, alert_callback
+from .alert_store import AlertStore
 from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
 from .calculator_handlers import CALCULATOR_PATTERN, calculator_callback
@@ -25,6 +29,7 @@ from .news import GeminiNewsExplainer
 from .news_handlers import acknowledge_old_news_button, receive_news
 from .practice_handlers import PRACTICE_PATTERN, practice_callback
 from .practice_store import PracticeStore
+from .price_alerts import AlertMonitor
 from .profile_handlers import profile_callback
 from .resource_handlers import RESOURCE_PATTERN, resource_callback
 from .watchlist_handlers import WATCHLIST_PATTERN, watchlist_callback
@@ -64,13 +69,18 @@ def build_application(settings: Settings) -> Application:
     practice.initialize()
     watchlist = WatchlistStore(settings.language_db)
     watchlist.initialize()
+    alerts = AlertStore(settings.language_db)
+    alerts.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
         if settings.coingecko_api_key:
             market_client = httpx.AsyncClient(headers={"x-cg-demo-api-key": settings.coingecko_api_key})
             application.bot_data["market_client"] = market_client
-            application.bot_data["market_data"] = MarketData(market_client)
+            market = MarketData(market_client)
+            application.bot_data["market_data"] = market
+            monitor = AlertMonitor(alerts, store, market, application.bot)
+            application.bot_data["alert_monitor_task"] = asyncio.create_task(monitor.run())
         if settings.gemini_api_key:
             client = httpx.AsyncClient(
                 headers={"x-goog-api-key": settings.gemini_api_key},
@@ -78,7 +88,15 @@ def build_application(settings: Settings) -> Application:
             )
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
 
+    async def stop_alerts(application: Application) -> None:
+        task = application.bot_data.pop("alert_monitor_task", None)
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def close(application: Application) -> None:
+        await stop_alerts(application)
         market_client = application.bot_data.pop("market_client", None)
         if market_client is not None:
             application.bot_data.pop("market_data", None)
@@ -92,6 +110,7 @@ def build_application(settings: Settings) -> Application:
         .token(settings.telegram_token)
         .concurrent_updates(ChatUpdateProcessor())
         .post_init(initialize)
+        .post_stop(stop_alerts)
         .post_shutdown(close)
         .build()
     )
@@ -100,6 +119,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["lesson_store"] = lessons
     application.bot_data["practice_store"] = practice
     application.bot_data["watchlist_store"] = watchlist
+    application.bot_data["alert_store"] = alerts
     application.bot_data["welcome_photo"] = WelcomePhoto(
         WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
     )
@@ -123,6 +143,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^menu:profile$"))
     application.add_handler(CallbackQueryHandler(resource_callback, pattern=RESOURCE_PATTERN))
     application.add_handler(CallbackQueryHandler(market_callback, pattern=MARKET_PATTERN))
+    application.add_handler(CallbackQueryHandler(alert_callback, pattern=ALERT_PATTERN))
     application.add_handler(CallbackQueryHandler(watchlist_callback, pattern=WATCHLIST_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))

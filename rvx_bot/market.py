@@ -4,6 +4,7 @@ import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -20,13 +21,20 @@ REQUEST_TIMEOUT = 6
 
 
 def _number(value: object) -> float | None:
-    if type(value) not in (int, float):
+    if type(value) not in (int, float, Decimal):
         return None
     try:
         number = float(value)
     except OverflowError:
         return None
     return number if math.isfinite(number) else None
+
+
+def _price(value: object) -> Decimal | None:
+    if type(value) not in (int, float, Decimal):
+        return None
+    number = Decimal(str(value))
+    return number if number.is_finite() else None
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -44,7 +52,7 @@ def _timestamp(value: object) -> datetime | None:
 class MarketCoin:
     id: str
     symbol: str
-    price: float | None
+    price: Decimal | None
     change: float | None
     market_cap: float | None
     volume: float | None
@@ -67,7 +75,7 @@ def _parse_markets(payload: object) -> tuple[MarketCoin, ...]:
             continue
         seen.add(coin_id)
         coins.append(MarketCoin(
-            coin_id, ticker, _number(row.get("current_price")), _number(row.get("price_change_percentage_24h")),
+            coin_id, ticker, _price(row.get("current_price")), _number(row.get("price_change_percentage_24h")),
             _number(row.get("market_cap")), _number(row.get("total_volume")), _timestamp(row.get("last_updated")),
         ))
     if not coins:
@@ -139,10 +147,10 @@ class MarketData:
                 if response.status_code == 429:
                     self._retry_at = time.monotonic() + _retry_delay(response.headers.get("Retry-After", ""))
                 response.raise_for_status()
-                coins = _parse_markets(response.json())
+                coins = _parse_markets(response.json(parse_float=Decimal))
             except httpx.HTTPStatusError as error:
                 logger.warning("CoinGecko markets unavailable status=%d", error.response.status_code)
-            except (asyncio.TimeoutError, httpx.RequestError, ValueError) as error:
+            except (asyncio.TimeoutError, httpx.RequestError, ValueError, InvalidOperation) as error:
                 logger.warning("CoinGecko markets unavailable (%s)", type(error).__name__)
             else:
                 self._received_at = time.monotonic()

@@ -5,7 +5,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from telegram import Update
@@ -17,7 +17,7 @@ from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
 from rvx_bot.lesson_handlers import COURSE_COPY, MODULES
 from rvx_bot.lessons import LESSONS
-from rvx_bot.locales import BOOKMARK_COPY, COPY, LANGUAGE_NAMES, NEWS_COPY, ROADMAP_GROUPS, SECTION_LABELS
+from rvx_bot.locales import BOOKMARK_COPY, CALCULATOR_COPY, COPY, LANGUAGE_NAMES, NEWS_COPY, ROADMAP_GROUPS, SECTION_LABELS
 from rvx_bot.news import GEMINI_MODEL, GEMINI_URL, NEWS_INPUT_LIMIT, GeminiNewsExplainer
 
 TEST_PHOTO = b"\xff\xd8\xffoffline-test"
@@ -811,6 +811,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             with patch("rvx_bot.__main__.httpx.AsyncClient", side_effect=client_with_mock):
                 await application.post_init(application)
             try:
+                task = application.bot_data["alert_monitor_task"]
+                self.assertFalse(task.done())
                 self.assertEqual(len(http_requests), 0)
                 for index, (language, labels) in enumerate({
                     "ru": ("Рынок · Обзор", "Топ роста 24ч", "Топ падения 24ч", "Топ-100 по капитализации", "$20,25", "Цена —"),
@@ -859,8 +861,85 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 client = application.bot_data["market_client"]
                 application.bot_data.pop("news_explainer")
+                await application.post_stop(application)
+                self.assertTrue(task.cancelled())
                 await application.post_shutdown(application)
                 self.assertTrue(client.is_closed)
+
+    async def test_price_alert_workflow_at_limit_of_fresh_quote_and_owner_delete(self):
+        from test_price_alerts import quotes
+
+        app, request, _ = self.application()
+        market = Mock(cached_snapshot=Mock(return_value=quotes()))
+        market.snapshot = AsyncMock(return_value=quotes())
+        app.bot_data["market_data"] = market
+        app.bot_data["watchlist_store"].add(42, "bitcoin")
+        async with app:
+            await self.callback(app, "watch:s:0", from_photo=True)
+            card = request.replies[-1]
+            open_coin = card["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            await self.tap_lesson(app, request, open_coin)
+            new_alert = next(
+                button["callback_data"] for row in request.replies[-1]["reply_markup"]["inline_keyboard"]
+                for button in row if button["text"] == "Установить уведомление"
+            )
+            await self.tap_lesson(app, request, new_alert)
+            for action in ("up", "next"):
+                await self.tap_lesson(app, request, action)
+            self.assertIn(CALCULATOR_COPY["ru"].invalid, request.replies[-1]["caption"])
+            for action in ("1", "0", "0", "next", "confirm"):
+                await self.tap_lesson(app, request, action)
+            self.assertIn("Условие уже выполнено", request.replies[-1]["caption"])
+            self.assertEqual(app.bot_data["alert_store"].active(42), [])
+            for action in ("back", "decimal", "9", "delete", "5", "next"):
+                await self.tap_lesson(app, request, action)
+            self.assertIn("≥ $100,5", request.replies[-1]["caption"])
+            confirmed_card = request.replies[-1]
+            confirm = self.lesson_button(request, "confirm")["callback_data"]
+            await self.tap_lesson(app, request, "confirm")
+            self.assertIn("Уведомление установлено.", request.replies[-1]["caption"])
+            await self.callback(app, confirm, from_photo=True, displayed=confirmed_card)
+            alerts = app.bot_data["alert_store"].active(42)
+            self.assertEqual(len(alerts), 1)
+            self.assertEqual(str(alerts[0].threshold), "100.5")
+            self.assertEqual(market.snapshot.await_count, 2)
+
+            await self.callback(app, "alerts:list", locale="en", user_id=51, chat_id=51, from_photo=True)
+            self.assertIn("No active alerts yet.", request.replies[-1]["caption"])
+            await self.callback(app, f"alerts:delete:{alerts[0].id}", user_id=51, chat_id=51, from_photo=True)
+            self.assertEqual(len(app.bot_data["alert_store"].active(42)), 1)
+            await self.callback(app, "language:uk", from_photo=True)
+            await self.callback(app, "alerts:list", from_photo=True)
+            self.assertIn("Сповіщення · 1/10", request.replies[-1]["caption"])
+            await self.tap_lesson(app, request, f"alerts:view:{alerts[0].id}")
+            self.assertEqual(self.lesson_button(request, f"alerts:delete:{alerts[0].id}")["text"], "Видалити сповіщення")
+            await self.tap_lesson(app, request, f"alerts:delete:{alerts[0].id}")
+            self.assertIn("Активних сповіщень поки немає.", request.replies[-1]["caption"])
+            self.assertEqual(app.bot_data["alert_store"].active(42), [])
+            self.assertNotIn("sendMessage", request.endpoints)
+            self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
+
+    async def test_price_alert_down_direction_and_unavailable_quote(self):
+        from test_price_alerts import quotes
+        from rvx_bot.market import MarketSnapshot
+
+        app, request, _ = self.application()
+        market = Mock(cached_snapshot=Mock(return_value=quotes()))
+        market.snapshot = AsyncMock(side_effect=[MarketSnapshot(), quotes()])
+        app.bot_data["market_data"] = market
+        app.bot_data["watchlist_store"].add(42, "bitcoin")
+        async with app:
+            await self.callback(app, "language:en")
+            await self.callback(app, "watch:s:0")
+            await self.tap_lesson(app, request, request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+            await self.tap_lesson(app, request, request.replies[-1]["reply_markup"]["inline_keyboard"][1][0]["callback_data"])
+            self.assertEqual(self.lesson_button(request, "down")["text"], "Price reaches or falls below")
+            for action in ("down", "9", "0", "next", "confirm"):
+                await self.tap_lesson(app, request, action)
+            self.assertIn("No fresh quote is available.", request.replies[-1]["text"])
+            self.assertEqual(app.bot_data["alert_store"].active(42), [])
+            await self.tap_lesson(app, request, "confirm")
+            self.assertEqual(app.bot_data["alert_store"].active(42)[0].direction, "down")
 
     async def test_watchlist_navigation_reads_only_cached_quotes_and_keeps_delisted_selections(self):
         from test_market import market_row
