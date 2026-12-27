@@ -2445,7 +2445,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["generationConfig"]["responseMimeType"], "application/json")
         schema = calls[0]["generationConfig"]["responseJsonSchema"]
         self.assertEqual(schema["required"], ["kind"])
-        self.assertEqual(schema["properties"]["kind"]["enum"], ["news", "question", "education", "trade"])
+        self.assertEqual(schema["properties"]["kind"]["enum"], [
+            "news", "analysis", "announcement", "vacancy", "educational_material", "question", "education", "trade",
+        ])
         self.assertEqual([item["text"] for item in request.replies[:3]], [
             NEWS_COPY["ru"].invalid_length.format(limit=2000),
             "\n\n".join((NEWS_COPY["ru"].links_rejected.format(count=1), NEWS_COPY["ru"].links_send_text)),
@@ -2587,7 +2589,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 "is not the level of profits",
                 "levels distinct from each other and from the size of a rate move",
                 "not a share of investors",
-                "a specific asset, a sector, or the broad market",
+                "An effect on one asset or sector does not imply a market-wide",
                 "Q-Day and Algorand",
                 "when positive, longs pay shorts; when negative, shorts pay longs",
                 "its sign alone does not always determine the sign of the rate",
@@ -2725,6 +2727,179 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn(heading, reply["text"])
                 self.assertEqual(reply["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "book:save")
 
+    async def test_material_kinds_preserve_conditions_attribution_and_market_scope(self):
+        cases = (
+            (
+                "Binance × DOROFEEVA: 7 днів на заповнення форми, інакше приз анулюється. Грошові призи протягом 7 днів.",
+                "ru", "Russian", "announcement", "Что объявили",
+                "Binance × DOROFEEVA объявили условия получения призов.",
+                "Форму нужно заполнить за 7 дней, иначе приз аннулируется. Денежные призы выплатят в течение 7 дней.",
+                "Факт выплаты конкретному участнику пока неизвестен.",
+                ("за 7 дней, иначе приз аннулируется", "в течение 7 дней"), "claim deadline and a payout window",
+            ),
+            (
+                "RollerCoin Winter Loot: 4.5 billion GH/s and 36% bonus if all conditions are completed.",
+                "uk", "Ukrainian", "announcement", "Що оголосили",
+                "RollerCoin Winter Loot обіцяє 4,5 млрд GH/s (4,5 EH/s) і бонус 36%.",
+                "Нагороду дадуть за виконання всіх умов.",
+                "Вартість проходження невідома.",
+                ("4,5 млрд GH/s (4,5 EH/s)", "36%", "всіх умов", "Вартість проходження невідома"),
+                "1 EH/s equals 1 billion GH/s",
+            ),
+            (
+                "Альтсезон: индекс 65 → 35, максимум 72. За 90 дней порог 75% превосходства над BTC.",
+                "en", "English", "analysis", "What the analysis shows",
+                "The altseason index fell from 65 to 35 after a high of 72. The threshold is 75% outperforming BTC over 90 days.",
+                "Beating BTC does not guarantee a portfolio gain in US dollars.",
+                "The index alone does not establish future returns.",
+                ("65 to 35", "high of 72", "75%", "90 days", "does not guarantee a portfolio gain in US dollars"),
+                "outperformance against BTC does not imply a dollar gain",
+            ),
+            (
+                "Вакансія Media Buyer: віддалено, дедлайн через 23 дні.",
+                "ru", "Russian", "vacancy", "Что предлагают в вакансии",
+                "Работодатель ищет Media Buyer для удалённой работы.",
+                "Отклик принимают ещё 23 дня.",
+                "По одной вакансии нельзя судить о росте найма или рынка Forex.",
+                ("удалённой работы", "23 дня", "нельзя судить о росте найма или рынка Forex"),
+                "A single vacancy is not evidence",
+            ),
+            (
+                "Повідомлення про вразливість iPhone: виправлено в iOS 27.3.1, ризик лишається без оновлення.",
+                "en", "English", "news", "What happened",
+                "The advisory says the iPhone flaw was fixed in iOS 27.3.1.",
+                "Devices without the update may still be exposed.",
+                "The advisory does not establish widespread exploitation.",
+                ("iOS 27.3.1", "may still be exposed", "does not establish widespread exploitation"),
+                "remaining exposure and observed exploitation",
+            ),
+            (
+                "Claude and scientific data: researcher claims, an Anthropic employee's opinion and separate METR results.",
+                "uk", "Ukrainian", "analysis", "Що показує огляд",
+                "Дослідники повідомили, що Claude допоміг опрацювати наукові дані.",
+                "Працівник Anthropic висловив власну думку. METR окремо опублікувала результати своєї оцінки.",
+                "Особиста думка працівника не підтверджує позицію компанії.",
+                ("Дослідники повідомили", "власну думку", "METR окремо", "не підтверджує позицію компанії"),
+                "Do not treat a personal view as a company statement",
+            ),
+            (
+                "Exchange hack: a tracker estimates losses of $8 million and three affected wallets.",
+                "ru", "Russian", "news", "Что произошло",
+                "По оценке трекера, при взломе биржи могли пострадать три кошелька, а потери составить $8 млн.",
+                "Затронуты кошельки этой биржи, по данным трекера.",
+                "Биржа пока не подтвердила сумму. Данных о последующем падении рынка нет.",
+                ("По оценке трекера", "три кошелька", "$8 млн", "Данных о последующем падении рынка нет"),
+                "do not infer a later market decline",
+            ),
+            (
+                "Навчальний матеріал: як працює фондовий індекс?",
+                "en", "English", "educational_material", "What the material teaches",
+                "The guide explains how a stock index tracks a group of companies.",
+                "An index can rise even if some of its members fall.",
+                "The guide does not specify which index it uses as an example.",
+                ("tracks a group of companies", "some of its members fall"),
+                "A source headline phrased as a question",
+            ),
+        )
+        by_text = {case[0]: case for case in cases}
+        calls = []
+
+        def gemini(request):
+            body = json.loads(request.content)
+            text = body["contents"][0]["parts"][0]["text"]
+            calls.append(text)
+            _, _, provider_language, kind, _, happened, matters, unknown, _, prompt_rule = by_text[text]
+            prompt = body["systemInstruction"]["parts"][0]["text"]
+            self.assertIn(f"all user-facing text in {provider_language}", prompt)
+            self.assertIn(prompt_rule, prompt)
+            self.assertIn("Reading a URL is not independent confirmation", prompt)
+            self.assertIn("Distinguish a possible price effect from an observed move", prompt)
+            properties = body["generationConfig"]["responseJsonSchema"]["properties"]
+            self.assertIn(kind, properties["kind"]["enum"])
+            self.assertIn("broader crypto market", properties["crypto"]["description"])
+            self.assertNotIn("tools", body)
+            payload = {**news_payload(happened, matters, unknown), "kind": kind}
+            if text.startswith("Exchange hack"):
+                payload["asset"] = {"relation": "direct", "mechanism": "По данным трекера, взлом затронул кошельки биржи."}
+            return structured_response(payload)
+
+        app, request, _ = self.application()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, app:
+            explainer = GeminiNewsExplainer(client)
+            app.bot_data["news_explainer"] = explainer
+            await app.start()
+            try:
+                for user_id, (text, language, *_) in enumerate(cases, start=100):
+                    app.bot_data["language_store"].set(user_id, language)
+                    await self.message(app, text, user_id=user_id, locale="de")
+            finally:
+                await app.stop()
+
+        self.assertCountEqual(calls, by_text.keys())
+        self.assertEqual(len(explainer.budget.requests), len(cases))
+        replies = {reply["chat_id"]: reply for reply in request.replies}
+        self.assertEqual(len(replies), len(cases))
+        for user_id, (text, language, _, _, heading, _, _, _, required, _) in enumerate(cases, start=100):
+            with self.subTest(text=text):
+                copy = NEWS_COPY[language]
+                reply = replies[user_id]["text"]
+                self.assertEqual(reply.splitlines()[0], heading)
+                for fragment in (*required, *copy.headings[1:]):
+                    self.assertIn(fragment, reply)
+                self.assertNotIn(copy.read_sources, reply)
+                for label in copy.market_labels:
+                    self.assertIn(f"{label} — {copy.market_relations['not_established']}.", reply)
+                if text.startswith("Exchange hack"):
+                    self.assertIn("Отдельный актив или компания — прямое.", reply)
+                else:
+                    self.assertNotIn(copy.asset_label, reply)
+                self.assertEqual(
+                    replies[user_id]["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "book:save",
+                )
+
+    async def test_single_ukrainian_prize_word_requires_one_correction_and_preserves_material_kind(self):
+        for changed_kind in (False, True):
+            with self.subTest(changed_kind=changed_kind):
+                app, request, _ = self.application()
+                calls = []
+
+                def gemini(http_request):
+                    body = json.loads(http_request.content)
+                    calls.append(body)
+                    corrected = len(calls) == 2
+                    prize = "призов" if corrected else "призів"
+                    payload = news_payload(
+                        "Binance × DOROFEEVA объявили результаты.",
+                        f"Для получения {prize} заполни форму за 7 дней, иначе приз аннулируется.",
+                        "Денежные призы выплатят в течение 7 дней. Дата получения неизвестна.",
+                    )
+                    payload["kind"] = "news" if corrected and changed_kind else "announcement"
+                    return structured_response(payload)
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client, app:
+                    explainer = GeminiNewsExplainer(client)
+                    app.bot_data["news_explainer"] = explainer
+                    await app.start()
+                    try:
+                        await self.message(app, "Binance × DOROFEEVA. Форма та виплата протягом 7 днів.")
+                    finally:
+                        await app.stop()
+
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(explainer.budget.requests), 2)
+                correction = calls[1]["contents"][0]["parts"][0]["text"]
+                self.assertEqual(json.loads(correction)["kind"], "announcement")
+                self.assertNotIn("tools", calls[1])
+                reply = request.replies[-1]["text"]
+                self.assertNotIn("призів", reply)
+                if changed_kind:
+                    self.assertEqual(reply, NEWS_COPY["ru"].language_unavailable)
+                else:
+                    self.assertTrue(reply.startswith("Что объявили"))
+                    self.assertIn("получения призов", reply)
+                    self.assertIn("7 дней, иначе приз аннулируется", reply)
+                    self.assertIn("Денежные призы выплатят в течение 7 дней", reply)
+
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
         cases = {
             "Ціна зросла після публікації": (51, "uk", "ru", "Russian", "Цена выросла после публикации данных."),
@@ -2821,7 +2996,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
     async def test_russian_paragraph_in_any_ukrainian_news_block_is_corrected(self):
         wrong = "Продажи автомобилей сократились. Экспорт увеличился"
         fixed = "Продажі автомобілів скоротилися. Експорт зріс."
-        for block in ("happened", "matters", "unknown", "crypto", "stocks", "answer"):
+        for block in ("happened", "matters", "unknown", "asset", "crypto", "stocks", "answer"):
             with self.subTest(block=block):
                 calls = []
 
@@ -2831,7 +3006,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     if block == "answer":
                         return structured_response({"kind": "question", "answer": paragraph})
                     fields = news_payload("Попит змінився.", "Відомі нові дані.", "Деталі невідомі.")
-                    if block in {"crypto", "stocks"}:
+                    if block in {"asset", "crypto", "stocks"}:
                         fields[block] = {"relation": "indirect", "mechanism": paragraph}
                     else:
                         fields[block] = paragraph
