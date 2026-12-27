@@ -1250,7 +1250,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.tap_lesson(restarted, request, "menu:back")
             await self.tap_lesson(restarted, request, "menu:profile")
             self.assertIn("Виконано завдань: 1/5", request.replies[-1]["text"])
-            self.assertIn("Пройдено уроків: 1/10", request.replies[-1]["text"])
+            self.assertIn("Пройдено уроків: 1/15", request.replies[-1]["text"])
             await self.callback(restarted, "menu:profile", user_id=99, chat_id=99, locale="en")
             self.assertIn("Exercises completed: 0/5", request.replies[-1]["text"])
             self.assertIn("Lessons completed: 0/15", request.replies[-1]["text"])
