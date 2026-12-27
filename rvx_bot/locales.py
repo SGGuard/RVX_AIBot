@@ -50,6 +50,7 @@ COPY = {
             "📚 Ресурсы — открой проверенные сайты для справки и обучения.\n"
             "📊 Рынок — смотри котировки и лидеров за 24 часа. Сохраняй монеты в списке наблюдения "
             "и задавай порог для ценового уведомления. Цены обновляются с задержкой. Бот проверяет пороги примерно раз в 10 минут, уведомления могут прийти позже.\n\n"
+            "💼 Портфель — учитывай свои позиции, вложения и PnL.\n\n"
             "Пример: «Инфляция в США замедлилась». Это может изменить ожидания по ставке и косвенно повлиять на рынки."
         ),
         roadmap_intro="Эти функции запланированы и пока недоступны.",
@@ -82,7 +83,8 @@ COPY = {
             "📚 Ресурси — відкрий перевірені сайти для довідки й навчання.\n"
             "📊 Ринок — переглядай котирування й лідерів за 24 години. Додавай монети до списку спостереження "
             "та задавай поріг для цінового сповіщення. Ціни оновлюються із затримкою. Бот перевіряє пороги приблизно раз на 10 хвилин, сповіщення можуть надійти пізніше.\n\n"
-            "Приклад: «Інфляція у США сповільнилася». Це може змінити очікування щодо ставки й опосередковано вплинути на ринки."
+            "💼 Портфель — обліковуй свої позиції, вкладення та PnL.\n\n"
+            "Приклад: «Інфляція у США сповільнилася». Це може вплинути на очікування щодо ставки."
         ),
         roadmap_intro="Ці функції заплановані й поки недоступні.",
         roadmap_groups=("Навчання", "Інструменти", "Особистий кабінет"),
@@ -114,6 +116,7 @@ COPY = {
             "📚 Resources — open reference and learning sites.\n"
             "📊 Market — see quotes and 24-hour movers. Save coins to your watchlist and set a threshold for a price alert. "
             "Quotes may lag. The bot checks thresholds about every 10 minutes, and alerts may arrive later.\n\n"
+            "💼 Portfolio — track your positions, cost, and PnL.\n\n"
             "Example: “U.S. inflation slows.” That could shift rate expectations and indirectly affect markets."
         ),
         roadmap_intro="These features are planned and aren’t available yet.",
@@ -134,7 +137,7 @@ SECTION_LABELS = {
         "lessons": "Уроки", "courses": "Курсы",
         "profile": "Профиль", "quests": "Задания",
         "stats": "Статистика", "leaderboard": "Рейтинг",
-        "market": "Рынок", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
+        "market": "Рынок", "portfolio": "Портфель", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
         "calculator": "Калькулятор", "airdrops": "Аирдропы",
         "activities": "Активности", "history": "История",
     },
@@ -142,7 +145,7 @@ SECTION_LABELS = {
         "lessons": "Уроки", "courses": "Курси",
         "profile": "Профіль", "quests": "Завдання",
         "stats": "Статистика", "leaderboard": "Рейтинг",
-        "market": "Ринок", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
+        "market": "Ринок", "portfolio": "Портфель", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
         "calculator": "Калькулятор", "airdrops": "Аірдропи",
         "activities": "Активності", "history": "Історія",
     },
@@ -150,7 +153,7 @@ SECTION_LABELS = {
         "lessons": "Lessons", "courses": "Courses",
         "profile": "Profile", "quests": "Exercises",
         "stats": "Stats", "leaderboard": "Leaderboard",
-        "market": "Market", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",
+        "market": "Market", "portfolio": "Portfolio", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",
         "calculator": "Calculator", "airdrops": "Airdrops",
         "activities": "Activities", "history": "History",
     },

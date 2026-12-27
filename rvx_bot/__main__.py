@@ -27,6 +27,8 @@ from .market import MarketData
 from .market_handlers import MARKET_PATTERN, market_callback
 from .news import GeminiNewsExplainer
 from .news_handlers import acknowledge_old_news_button, receive_news
+from .portfolio_handlers import PORTFOLIO_PATTERN, portfolio_callback
+from .portfolio_store import PortfolioStore
 from .practice_handlers import PRACTICE_PATTERN, practice_callback
 from .practice_store import PracticeStore
 from .price_alerts import AlertMonitor
@@ -71,6 +73,8 @@ def build_application(settings: Settings) -> Application:
     watchlist.initialize()
     alerts = AlertStore(settings.language_db)
     alerts.initialize()
+    portfolio = PortfolioStore(settings.language_db)
+    portfolio.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
@@ -120,6 +124,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["practice_store"] = practice
     application.bot_data["watchlist_store"] = watchlist
     application.bot_data["alert_store"] = alerts
+    application.bot_data["portfolio_store"] = portfolio
     application.bot_data["welcome_photo"] = WelcomePhoto(
         WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
     )
@@ -145,6 +150,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(market_callback, pattern=MARKET_PATTERN))
     application.add_handler(CallbackQueryHandler(alert_callback, pattern=ALERT_PATTERN))
     application.add_handler(CallbackQueryHandler(watchlist_callback, pattern=WATCHLIST_PATTERN))
+    application.add_handler(CallbackQueryHandler(portfolio_callback, pattern=PORTFOLIO_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
