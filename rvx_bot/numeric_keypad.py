@@ -5,9 +5,12 @@ from telegram import InlineKeyboardButton
 from .calculator import MAX_INPUT_LENGTH
 
 
-def keypad_rows(language: str, button: Callable[[str, str], InlineKeyboardButton]) -> list[list[InlineKeyboardButton]]:
+def keypad_rows(
+    language: str, button: Callable[[str, str], InlineKeyboardButton], *, decimal: bool = True,
+) -> list[list[InlineKeyboardButton]]:
     rows = [[button(digit, digit) for digit in row] for row in ("123", "456", "789")]
-    rows.append([button("." if language == "en" else ",", "decimal"), button("0", "0"), button("⌫", "delete")])
+    bottom = [button("." if language == "en" else ",", "decimal")] if decimal else []
+    rows.append([*bottom, button("0", "0"), button("⌫", "delete")])
     return rows
 
 

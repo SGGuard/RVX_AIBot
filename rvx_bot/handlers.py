@@ -20,6 +20,7 @@ WELCOME_PRELOAD_TIMEOUT = 30
 CALCULATOR_STATE = "calculator_input"
 ALERT_DRAFT = "alert_draft"
 PORTFOLIO_DRAFT = "portfolio_draft"
+JOURNAL_DRAFT = "journal_draft"
 logger = logging.getLogger("rvx_bot")
 
 
@@ -73,7 +74,10 @@ def main_keyboard(language: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(f"📚 {SECTION_LABELS[language]['resources']}", callback_data="menu:resources"),
             InlineKeyboardButton(f"📊 {SECTION_LABELS[language]['market']}", callback_data="menu:market"),
         ],
-        [InlineKeyboardButton(f"💼 {SECTION_LABELS[language]['portfolio']}", callback_data="menu:portfolio")],
+        [
+            InlineKeyboardButton(f"💼 {SECTION_LABELS[language]['portfolio']}", callback_data="menu:portfolio"),
+            InlineKeyboardButton(f"📓 {SECTION_LABELS[language]['journal']}", callback_data="menu:journal"),
+        ],
     ])
 
 
@@ -136,6 +140,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if context.user_data is not None:
             context.user_data.pop(ALERT_DRAFT, None)
             context.user_data.pop(PORTFOLIO_DRAFT, None)
+            context.user_data.pop(JOURNAL_DRAFT, None)
     started = time.monotonic()
     try:
         language = await user_language(update.effective_user, context)

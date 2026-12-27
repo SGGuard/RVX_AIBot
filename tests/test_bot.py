@@ -263,7 +263,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 1])
+        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2])
         self.assertEqual(keyboard[0][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
@@ -595,9 +595,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio"],
+            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель", "📓 Дневник сделок"],
+            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель", "📓 Щоденник угод"],
+            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio", "📓 Trade journal"],
         }
         market_guide = {
             "ru": ("в списке наблюдения", "ценового уведомления", "Цены обновляются с задержкой", "уведомления могут прийти позже"),
@@ -620,11 +620,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 1])
+                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2])
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio"],
+                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio", "menu:journal"],
                     )
                     for section in ("guide", "roadmap", "guide"):
                         await self.callback(
@@ -638,7 +638,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         if section == "guide":
                             self.assertIn(COPY[language].guide, caption)
                             self.assertIn(link_limits[language], caption)
-                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market", "portfolio"):
+                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal"):
                                 self.assertIn(SECTION_LABELS[language][section], caption)
                             for detail in market_guide[language]:
                                 self.assertIn(detail, caption)
@@ -792,6 +792,125 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.lesson_button(request, f"module:{module}")["text"].endswith("5/5"))
             await self.tap_lesson(application, request, "menu:profile", locale="en")
             self.assertIn("Lessons completed: 15/15", request.replies[-1]["text"])
+
+    async def test_journal_keypad_record_edit_delete_and_stats_in_one_message(self):
+        from decimal import Decimal
+        from rvx_bot.market import MarketSnapshot, _parse_markets
+        from test_market import market_row
+
+        app, request, _ = self.application()
+        market = Mock(cached_snapshot=Mock(return_value=MarketSnapshot(_parse_markets([
+            market_row(f"coin-{index}", 0) for index in range(10)
+        ] + [market_row("bitcoin", 0, symbol="BTC")]))))
+        market.snapshot = AsyncMock()
+        app.bot_data["market_data"] = market
+        explainer = AsyncMock()
+        app.bot_data["news_explainer"] = explainer
+        async with app:
+            await self.callback(app, "language:en", from_photo=True)
+            await self.tap_lesson(app, request, "menu:back")
+            await self.tap_lesson(app, request, "menu:journal")
+            await self.tap_lesson(app, request, "journal:history:0")
+            self.assertIn("Your journal is empty.", request.replies[-1]["caption"])
+            await self.tap_lesson(app, request, "menu:journal")
+            await self.tap_lesson(app, request, "journal:add")
+            self.assertIn("1/2", request.replies[-1]["caption"])
+            await self.tap_lesson(app, request, "page:1")
+            card = request.replies[-1]
+            self.assertIn("2/2", card["caption"])
+            coin_button = card["reply_markup"]["inline_keyboard"][0][0]
+            self.assertIn("BTC", coin_button["text"])
+            self.assertLessEqual(len(coin_button["callback_data"].encode()), 64)
+            await self.tap_lesson(app, request, coin_button["callback_data"])
+            for step in (
+                "2", "next", "1", "0", "0", "next", "1", "1", "0", "next",
+                "decimal", "1", "next", "decimal", "1", "next",
+            ):
+                await self.tap_lesson(app, request, step)
+            for digit in "20240230":
+                await self.tap_lesson(app, request, digit)
+            await self.tap_lesson(app, request, "next")
+            self.assertIn("Enter a valid date", request.replies[-1]["caption"])
+            await self.tap_lesson(app, request, "clear")
+            for digit in "20240229":
+                await self.tap_lesson(app, request, digit)
+            await self.tap_lesson(app, request, "next")
+            result = request.replies[-1]
+            self.assertIn("2024-02-29", result["caption"])
+            self.assertIn("Net PnL: +$19.58", result["caption"])
+            self.assertIn("ROI: +9.78%", result["caption"])
+            save = self.lesson_button(request, "save")["callback_data"]
+            await self.tap_lesson(app, request, "save")
+            await self.callback(app, save, displayed=result, from_photo=True)
+            store = app.bot_data["trade_journal_store"]
+            entries = store.page(42, 0).entries
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0].trade.buy_fee, Decimal("0.1"))
+            self.assertEqual(app.bot_data["portfolio_store"].holdings(42), [])
+            trade_id = entries[0].id
+            await self.tap_lesson(app, request, f"journal:view:{trade_id}")
+            await self.tap_lesson(app, request, f"journal:edit:{trade_id}")
+            for step in ("clear", "1", "next", "next", "next", "next", "next", "next", "save"):
+                await self.tap_lesson(app, request, step)
+            self.assertEqual(store.get(42, trade_id).trade.quantity, Decimal(1))
+            await self.tap_lesson(app, request, "menu:journal")
+            await self.tap_lesson(app, request, "journal:stats")
+            for text in ("Trades: 1", "Net PnL: +$9.79", "Win rate: 100%"):
+                self.assertIn(text, request.replies[-1]["caption"])
+            await self.tap_lesson(app, request, "menu:journal")
+            await self.tap_lesson(app, request, "journal:history:0")
+            await self.tap_lesson(app, request, f"journal:view:{trade_id}")
+            await self.tap_lesson(app, request, f"journal:delete:{trade_id}")
+            self.assertEqual(store.stats(42).count, 1)
+            stale_delete = self.lesson_button(request, "save")["callback_data"]
+            await self.tap_lesson(app, request, f"journal:view:{trade_id}")
+            await self.callback(app, stale_delete, from_photo=True)
+            self.assertEqual(store.stats(42).count, 1)
+            await self.tap_lesson(app, request, f"journal:delete:{trade_id}")
+            await self.tap_lesson(app, request, "save")
+            self.assertIn("Trade deleted.", request.replies[-1]["caption"])
+            self.assertEqual(store.stats(42).count, 0)
+            self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
+            self.assertNotIn("sendMessage", request.endpoints)
+            explainer.explain.assert_not_awaited()
+            market.snapshot.assert_not_awaited()
+
+    async def test_journal_history_and_localized_stats_after_restart_with_no_cached_coins(self):
+        from test_trade_journal import spot
+
+        app, request, _ = self.application()
+        async with app:
+            await self.callback(app, "menu:journal")
+            self.assertIn("Дневник сделок", request.replies[-1]["text"])
+            await self.tap_lesson(app, request, "journal:add")
+            self.assertIn("Список монет пока недоступен.", request.replies[-1]["text"])
+            store = app.bot_data["trade_journal_store"]
+            for key, trade in (
+                ("win", spot()),
+                ("lose", spot(quantity="1", sell="90", buy_fee="0", sell_fee="0")),
+                ("flat", spot(quantity="1", sell="100", buy_fee="0", sell_fee="0")),
+            ):
+                store.add(42, key, trade)
+            first = store.page(42, 0).entries[0].id
+
+        restarted, request, _ = self.application()
+        async with restarted:
+            await self.callback(restarted, "language:uk")
+            await self.callback(restarted, "menu:journal")
+            self.assertIn("Щоденник угод", request.replies[-1]["text"])
+            await self.tap_lesson(restarted, request, "journal:stats")
+            for expected in (
+                "Угод: 3", "Прибуткових: 1", "Збиткових: 1", "Беззбиткових: 1",
+                "+$9,58", "Сумарні комісії: $0,42", "Вінрейт: 33,33%",
+            ):
+                self.assertIn(expected, request.replies[-1]["text"])
+            await self.callback(restarted, f"journal:delete:{first}", user_id=51, chat_id=42)
+            self.assertEqual(request.endpoints[-1], "answerCallbackQuery")
+            await self.callback(restarted, f"journal:edit:{first}", user_id=51, chat_id=51, locale="en")
+            self.assertIn("Trade not found.", request.replies[-1]["text"])
+            await self.callback(restarted, f"journal:view:{first}")
+            self.assertIn("Дата угоди: 2024-02-29", request.replies[-1]["text"])
+            self.assertEqual(restarted.bot_data["trade_journal_store"].stats(42).count, 3)
 
     async def test_portfolio_keypad_values_edit_delete_refresh_and_cached_market_data(self):
         from test_market import market_row
