@@ -16,6 +16,7 @@ from telegram.request import BaseRequest
 
 from rvx_bot.__main__ import build_application, log_update_error
 from rvx_bot.config import ConfigurationError, Settings
+from rvx_bot.glossary import CATEGORY_TITLES, TERMS
 from rvx_bot.lesson_handlers import COURSE_COPY, MODULES
 from rvx_bot.lesson_store import LessonStore
 from rvx_bot.lessons import LESSONS
@@ -652,7 +653,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         if section == "guide":
                             self.assertIn(COPY[language].guide, caption)
                             self.assertIn(link_limits[language], caption)
-                            for section in ("bookmarks", "lessons", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal", "stocks"):
+                            for section in ("bookmarks", "lessons", "glossary", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal", "stocks"):
                                 self.assertIn(SECTION_LABELS[language][section], caption)
                             for detail in market_guide[language]:
                                 self.assertIn(detail, caption)
@@ -735,6 +736,94 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await self.tap_lesson(application, request, "menu:back", user_id=user_id)
                     self.assertIn(COPY[language].welcome, request.replies[-1]["caption"])
             self.assertNotIn("sendMessage", request.endpoints)
+
+    async def test_all_glossary_cards_are_localized_and_navigate_in_one_message(self):
+        expected = {
+            "crypto": ("blockchain", "seed", "gas", "stablecoin", "marketcap", "tvl"),
+            "trading": ("spot", "futures", "funding", "liquidation", "stop-loss", "risk-reward"),
+            "stocks": ("share", "dividends", "etf", "index", "bond", "pe"),
+            "macro": ("inflation", "policy-rate", "gdp", "cpi", "unemployment", "bond-yield"),
+        }
+        app, request, _ = self.application()
+        explainer = AsyncMock()
+        app.bot_data["news_explainer"] = explainer
+        async with app:
+            store = app.bot_data["lesson_store"]
+            for user_id, (language, title, example) in enumerate((
+                ("ru", "Словарь", "Пример"), ("uk", "Словник", "Приклад"), ("en", "Glossary", "Example"),
+            ), start=41):
+                with self.subTest(language=language):
+                    from_photo = language != "en"
+                    content_key = "caption" if from_photo else "text"
+                    app.bot_data["language_store"].set(user_id, language)
+                    store.mark_correct(user_id, next(iter(MODULES["crypto"].lessons)), 0)
+                    answers_before = store.answers(user_id)
+                    await self.callback(app, "menu:lessons", chat_id=user_id, user_id=user_id, from_photo=from_photo)
+
+                    async def click(button):
+                        endpoint_count = len(request.endpoints)
+                        await self.callback(
+                            app, button["callback_data"], chat_id=user_id, user_id=user_id,
+                            from_photo=from_photo, displayed=request.replies[-1],
+                        )
+                        edit = "editMessageCaption" if from_photo else "editMessageText"
+                        self.assertEqual(request.endpoints[endpoint_count:], ["answerCallbackQuery", edit])
+                        self.assertEqual(request.replies[-1]["message_id"], 10)
+
+                    def buttons():
+                        return [button for row in request.replies[-1]["reply_markup"]["inline_keyboard"] for button in row]
+
+                    await click(next(button for button in buttons() if button["text"] == f"📚 {title}"))
+                    self.assertIn(f"📚 {title}", request.replies[-1][content_key])
+                    self.assertEqual([b["text"] for b in buttons()[:-1]], [CATEGORY_TITLES[key][language] for key in expected])
+                    for category_id, term_ids in expected.items():
+                        prefix = f"glossary:lessons:{category_id}"
+                        await click(next(button for button in buttons() if button["callback_data"] == prefix))
+                        self.assertEqual([b["callback_data"] for b in buttons()[:-1]], [f"{prefix}:{key}" for key in term_ids])
+                        for term_id in term_ids:
+                            with self.subTest(category=category_id, term=term_id):
+                                term = TERMS[category_id][term_id][language]
+                                button = next(b for b in buttons() if b["callback_data"] == f"{prefix}:{term_id}")
+                                self.assertEqual(button["text"], term.title)
+                                await click(button)
+                                card = request.replies[-1][content_key]
+                                for value in (term.title, term.definition, term.example):
+                                    self.assertTrue(value.strip())
+                                    self.assertIn(escape(value), card)
+                                self.assertIn(f"<b>{example}</b>", card)
+                                self.assertEqual(buttons(), [{"text": COPY[language].back_button, "callback_data": prefix}])
+                                await click(buttons()[-1])
+                        await click(buttons()[-1])
+                        self.assertIn(f"📚 {title}", request.replies[-1][content_key])
+                    await click(buttons()[-1])
+                    self.assertIn(SECTION_LABELS[language]["lessons"], request.replies[-1][content_key])
+                    self.assertEqual(store.answers(user_id), answers_before)
+                    await click(buttons()[-1])
+                    self.assertIn(COPY[language].welcome, request.replies[-1][content_key])
+
+        self.assertNotIn("sendMessage", request.endpoints)
+        self.assertNotIn("sendPhoto", request.endpoints)
+        explainer.explain.assert_not_awaited()
+
+    async def test_glossary_back_preserves_profile_origin_and_unknown_terms_are_ignored(self):
+        app, request, _ = self.application()
+        async with app:
+            store = app.bot_data["lesson_store"]
+            for module in MODULES.values():
+                for key in module.lessons:
+                    for index in range(len(module.lessons[key].correct)):
+                        store.mark_correct(42, key, index)
+            await self.callback(app, "menu:continue_learning")
+            await self.tap_lesson(app, request, "glossary:profile")
+            await self.callback(app, "glossary:profile:crypto")
+            before = len(request.replies)
+            await self.callback(app, "glossary:profile:crypto:pe")
+            self.assertEqual(len(request.replies), before)
+            self.assertEqual(request.endpoints[-1], "answerCallbackQuery")
+            await self.tap_lesson(app, request, "glossary:profile")
+            await self.tap_lesson(app, request, "menu:continue_learning")
+            await self.tap_lesson(app, request, "menu:profile")
+            self.assertIn("Пройдено уроков: 15/15", request.replies[-1]["text"])
 
     async def test_profile_resumes_partial_lesson_and_counts_bookmarks_for_the_owner(self):
         application, request, _ = self.application()

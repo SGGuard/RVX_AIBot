@@ -106,6 +106,8 @@ async def _draw(
             )]
             for key, module in MODULES.items()
         ]
+        origin = "profile" if view.from_profile else "lessons"
+        rows.append([InlineKeyboardButton(f"📚 {SECTION_LABELS[language]['glossary']}", callback_data=f"glossary:{origin}")])
         button = InlineKeyboardButton(back, callback_data="menu:profile") if view.from_profile else view.button(back, "exit")
         rows.append([button])
         await render_menu(query, message, text, InlineKeyboardMarkup(rows))
