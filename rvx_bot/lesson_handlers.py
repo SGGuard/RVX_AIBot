@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes
 from .handlers import end_calculator, main_keyboard, private_menu_message, render_menu, user_language, welcome
 from .lessons import LESSONS, Lesson
 from .locales import COPY, SECTION_LABELS
+from .stock_lessons import STOCK_LESSONS
 from .trading_lessons import TRADING_LESSONS
 
 
@@ -67,6 +68,9 @@ class Module:
 MODULES = {
     "crypto": Module({"ru": "Основы криптовалют", "uk": "Основи криптовалют", "en": "Cryptocurrency basics"}, LESSONS),
     "trading": Module({"ru": "Основы торговли", "uk": "Основи торгівлі", "en": "Trading basics"}, TRADING_LESSONS),
+    "stocks": Module({
+        "ru": "Основы фондового рынка", "uk": "Основи фондового ринку", "en": "Stock market basics",
+    }, STOCK_LESSONS),
 }
 
 

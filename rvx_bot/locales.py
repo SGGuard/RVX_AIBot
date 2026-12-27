@@ -41,14 +41,16 @@ COPY = {
         language_prompt="🌐 Выбери язык общения:",
         language_saved="✅ Язык сохранён.",
         guide=(
-            "📰 Отправь текст новости, пересланный пост, фото или публичную ссылку прямо в чат.\n"
-            "📊 Получи объяснение и оценку влияния на криптовалюты и фондовый рынок.\n"
-            "🔖 Сохрани полезный разбор в закладках.\n"
-            "🎓 Задай вопрос о криптовалютах или финансах и получи простое объяснение.\n\n"
-            "Пример новости: «Инфляция в США замедлилась».\n"
-            "Пример разбора: ожидания снижения ставок могут косвенно повлиять на акции и криптовалюты. "
-            "Заранее предсказать цены нельзя.\n\n"
-            "Не все ссылки доступны для чтения. Максимум две ссылки на сообщение."
+            "📰 Отправь новость, пересланный пост, фото или публичную ссылку. RVX объяснит, что случилось и как это может повлиять на рынки. "
+            "Можно задать вопрос о финансах. Не все ссылки доступны для чтения. Максимум две ссылки на сообщение.\n"
+            "🔖 Закладки — сохрани разбор, чтобы вернуться к нему.\n"
+            "📚 Уроки и 🎯 Задания — изучай криптовалюты, торговлю и фондовый рынок, затем проверь себя.\n"
+            "👤 Профиль — смотри прогресс и число закладок.\n"
+            "🧮 Калькулятор — посчитай изменение цены, результат спотовой сделки или среднюю цену.\n"
+            "📚 Ресурсы — открой проверенные сайты для справки и обучения.\n"
+            "📊 Рынок — смотри котировки и лидеров за 24 часа. Сохраняй монеты в списке наблюдения "
+            "и задавай порог для ценового уведомления. Цены обновляются с задержкой. Бот проверяет пороги примерно раз в 10 минут, уведомления могут прийти позже.\n\n"
+            "Пример: «Инфляция в США замедлилась». Это может изменить ожидания по ставке и косвенно повлиять на рынки."
         ),
         roadmap_intro="Эти функции запланированы и пока недоступны.",
         roadmap_groups=("Обучение", "Инструменты", "Личный кабинет"),
@@ -71,14 +73,16 @@ COPY = {
         language_prompt="🌐 Вибери мову спілкування:",
         language_saved="✅ Мову збережено.",
         guide=(
-            "📰 Надішли текст новини, пересланий допис, фото або публічне посилання прямо в чат.\n"
-            "📊 Отримай пояснення й оцінку впливу на криптовалюти та фондовий ринок.\n"
-            "🔖 Збережи корисний розбір у закладках.\n"
-            "🎓 Запитай про криптовалюти чи фінанси й отримай просте пояснення.\n\n"
-            "Приклад новини: «Інфляція у США сповільнилася».\n"
-            "Приклад розбору: очікування зниження ставок можуть опосередковано вплинути на акції та криптовалюти. "
-            "Заздалегідь передбачити ціни неможливо.\n\n"
-            "Не всі посилання доступні для читання. Максимум два посилання на повідомлення."
+            "📰 Надішли новину, пересланий допис, фото чи публічне посилання. RVX пояснить, що сталося і як це може вплинути на ринки. "
+            "Можна запитати про фінанси. Не всі посилання доступні для читання. Максимум два посилання на повідомлення.\n"
+            "🔖 Закладки — збережи розбір, щоб повернутися до нього.\n"
+            "📚 Уроки й 🎯 Завдання — вивчай криптовалюти, торгівлю та фондовий ринок, а потім перевір себе.\n"
+            "👤 Профіль — переглядай прогрес і кількість закладок.\n"
+            "🧮 Калькулятор — порахуй зміну ціни, результат спотової угоди або середню ціну.\n"
+            "📚 Ресурси — відкрий перевірені сайти для довідки й навчання.\n"
+            "📊 Ринок — переглядай котирування й лідерів за 24 години. Додавай монети до списку спостереження "
+            "та задавай поріг для цінового сповіщення. Ціни оновлюються із затримкою. Бот перевіряє пороги приблизно раз на 10 хвилин, сповіщення можуть надійти пізніше.\n\n"
+            "Приклад: «Інфляція у США сповільнилася». Це може змінити очікування щодо ставки й опосередковано вплинути на ринки."
         ),
         roadmap_intro="Ці функції заплановані й поки недоступні.",
         roadmap_groups=("Навчання", "Інструменти", "Особистий кабінет"),
@@ -101,14 +105,16 @@ COPY = {
         language_prompt="🌐 Choose your language:",
         language_saved="✅ Language saved.",
         guide=(
-            "📰 Send a news article, forwarded post, photo, or public link right in this chat.\n"
-            "📊 Get a plain-language explanation and an assessment of the impact on crypto and stock markets.\n"
-            "🔖 Save useful explanations to your bookmarks.\n"
-            "🎓 Ask a question about crypto or finance for a simple explanation.\n\n"
-            "Example headline: “U.S. inflation slows.”\n"
-            "Example analysis: expectations of lower interest rates could indirectly affect stocks and crypto. "
-            "Future prices remain uncertain.\n\n"
-            "Some links are unavailable to read. Send up to two links per message."
+            "📰 Send news, a forwarded post, a photo, or a public link for a breakdown and possible market impact. "
+            "You can also ask a finance question. Some links can’t be read. Send up to two links per message.\n"
+            "🔖 Bookmarks — save a breakdown to revisit it.\n"
+            "📚 Lessons and 🎯 Exercises — learn about crypto, trading, and stocks, then test yourself.\n"
+            "👤 Profile — see your progress and bookmark count.\n"
+            "🧮 Calculator — work out price changes, spot trade results, or average purchase prices.\n"
+            "📚 Resources — open reference and learning sites.\n"
+            "📊 Market — see quotes and 24-hour movers. Save coins to your watchlist and set a threshold for a price alert. "
+            "Quotes may lag. The bot checks thresholds about every 10 minutes, and alerts may arrive later.\n\n"
+            "Example: “U.S. inflation slows.” That could shift rate expectations and indirectly affect markets."
         ),
         roadmap_intro="These features are planned and aren’t available yet.",
         roadmap_groups=("Learning", "Tools", "Your account"),
