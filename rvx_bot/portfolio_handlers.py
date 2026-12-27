@@ -1,6 +1,5 @@
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from decimal import Decimal
 from html import escape
 from secrets import token_hex
@@ -13,7 +12,7 @@ from .handlers import (
     ALERT_DRAFT, PORTFOLIO_DRAFT, back_row, end_calculator, private_menu_message, render_menu, user_language,
 )
 from .locales import CALCULATOR_COPY, COPY, SECTION_LABELS
-from .market import CACHE_SECONDS, MarketCoin, MarketSnapshot
+from .market import MarketCoin, MarketSnapshot
 from .market_handlers import ATTRIBUTION, MARKET_COPY, format_updated
 from .market_picker import market_coin_buttons, market_coin_label
 from .numeric_keypad import edit_number_buffer, keypad_rows, keypad_value
@@ -56,18 +55,14 @@ def _pnl(valuation: Valuation, language: str) -> str:
 def _quote_times(coins: list[MarketCoin], snapshot: MarketSnapshot, language: str) -> list[str]:
     if not coins:
         return []
-    now = datetime.now(timezone.utc)
     timestamps = [coin.updated for coin in coins if coin.updated is not None]
-    stale = snapshot.stale or len(timestamps) != len(coins) or any(
-        not 0 <= (now - stamp).total_seconds() <= CACHE_SECONDS for stamp in timestamps
-    )
     if not timestamps:
         interval = "—"
     else:
         first, last = min(timestamps), max(timestamps)
         interval = format_updated(first) if first == last else f"{format_updated(first)} → {format_updated(last)}"
     lines = [f"{MARKET_COPY[language].updated} {interval}"]
-    if stale:
+    if snapshot.has_stale_quotes(coins):
         lines.append(PORTFOLIO_COPY[language].stale)
     return lines
 

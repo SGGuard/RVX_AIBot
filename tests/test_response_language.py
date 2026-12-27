@@ -35,4 +35,8 @@ class ResponseLanguageTests(TestCase):
             with self.subTest(language=language):
                 self.assertFalse(has_wrong_language(neutral, language))
         self.assertFalse(has_wrong_language(("Ставка funding rate може змінюватися.",), "Ukrainian"))
+        self.assertFalse(has_wrong_language(
+            ("Інвестори зібрались, але ціни залишились незмінними. Apple Inc., BTC ETF та Київстар: +12,5%.",),
+            "Ukrainian",
+        ))
         self.assertFalse(has_wrong_language(("The company Київстар is listed on Nasdaq.",), "English"))

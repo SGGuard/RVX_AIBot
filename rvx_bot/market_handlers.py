@@ -37,17 +37,17 @@ MARKET_COPY = {
     "ru": MarketCopy(
         "Обзор", "📈 Топ роста 24ч", "📉 Топ падения 24ч", "Обновить",
         "Цена", "Кап.", "Объём 24ч", "За 24ч", "Данные на", "Топ-100 по капитализации",
-        "⚠️ Рыночные данные устарели.", "Рыночные данные пока недоступны.", "Нет активов для этого списка.",
+        "⚠️ Котировки устарели или время обновления неизвестно.", "Рыночные данные пока недоступны.", "Нет активов для этого списка.",
     ),
     "uk": MarketCopy(
         "Огляд", "📈 Топ зростання 24г", "📉 Топ падіння 24г", "Оновити",
         "Ціна", "Кап.", "Обсяг 24г", "За 24г", "Дані на", "Топ-100 за капіталізацією",
-        "⚠️ Ринкові дані застаріли.", "Ринкові дані поки недоступні.", "Немає активів для цього списку.",
+        "⚠️ Котирування застаріли або час оновлення невідомий.", "Ринкові дані поки недоступні.", "Немає активів для цього списку.",
     ),
     "en": MarketCopy(
         "Overview", "📈 Top gainers 24h", "📉 Top losers 24h", "Refresh",
         "Price", "Market cap", "24h volume", "24h", "Data as of", "Top 100 by market cap",
-        "⚠️ Market data is stale.", "Market data is currently unavailable.", "No assets match this list.",
+        "⚠️ Quotes are stale or missing an update time.", "Market data is currently unavailable.", "No assets match this list.",
     ),
 }
 
@@ -95,11 +95,13 @@ def _overview(coins: tuple[MarketCoin, ...], copy: MarketCopy, language: str) ->
 def _render_snapshot(snapshot: MarketSnapshot, screen: str, copy: MarketCopy, language: str) -> list[str]:
     if not snapshot.coins:
         return [copy.unavailable]
-    rows = [copy.stale] if snapshot.stale else []
     if screen == "overview":
-        return rows + _overview(snapshot.coins, copy, language)
-    rows.append(copy.scope)
+        ids = {coin_id for coin_id, _ in OVERVIEW}
+        shown = tuple(coin for coin in snapshot.coins if coin.id in ids)
+        warning = [copy.stale] if snapshot.has_stale_quotes(shown) else []
+        return warning + _overview(shown, copy, language)
     ranked = leaders(snapshot.coins, rising=screen == "gainers")
+    rows = [copy.stale, copy.scope] if snapshot.has_stale_quotes(snapshot.coins) else [copy.scope]
     rows.extend(
         f"{index}. <b>{escape(coin.symbol)}</b> · {format_change(coin.change, language)}\n{copy.updated} {format_updated(coin.updated)}"
         for index, coin in enumerate(ranked, 1)

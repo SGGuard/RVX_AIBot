@@ -2,6 +2,7 @@ import asyncio
 import logging
 import math
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -104,10 +105,18 @@ def _retry_delay(value: str) -> float:
             return CACHE_SECONDS
 
 
+def quote_time_is_fresh(updated: datetime | None, now: datetime) -> bool:
+    return updated is not None and 0 <= (now - updated).total_seconds() <= CACHE_SECONDS
+
+
 @dataclass(frozen=True)
 class MarketSnapshot:
     coins: tuple[MarketCoin, ...] = ()
     stale: bool = False
+
+    def has_stale_quotes(self, coins: Iterable[MarketCoin]) -> bool:
+        now = datetime.now(timezone.utc)
+        return any(self.stale or not quote_time_is_fresh(coin.updated, now) for coin in coins)
 
 
 class MarketData:

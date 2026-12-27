@@ -862,18 +862,62 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.tap_lesson(app, request, f"journal:view:{trade_id}")
             await self.tap_lesson(app, request, f"journal:delete:{trade_id}")
             self.assertEqual(store.stats(42).count, 1)
-            stale_delete = self.lesson_button(request, "save")["callback_data"]
+            stale_delete = request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
             await self.tap_lesson(app, request, f"journal:view:{trade_id}")
             await self.callback(app, stale_delete, from_photo=True)
             self.assertEqual(store.stats(42).count, 1)
             await self.tap_lesson(app, request, f"journal:delete:{trade_id}")
-            await self.tap_lesson(app, request, "save")
+            confirm_delete = request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            await self.tap_lesson(app, request, confirm_delete)
             self.assertIn("Trade deleted.", request.replies[-1]["caption"])
             self.assertEqual(store.stats(42).count, 0)
             self.assertTrue(all(call["message_id"] == 10 for call in request.replies))
             self.assertNotIn("sendMessage", request.endpoints)
             explainer.explain.assert_not_awaited()
             market.snapshot.assert_not_awaited()
+
+    async def test_journal_delete_confirmation_expires_after_help_start_and_leaving(self):
+        from test_trade_journal import spot
+
+        app, request, _ = self.application()
+        async with app:
+            store = app.bot_data["trade_journal_store"]
+            store.add(42, "qa-one", spot())
+            store.add(42, "qa-two", spot("ethereum"))
+            newest, previous = store.page(42, 0).entries
+            entry_id = previous.id
+
+            async def open_confirmation(message_id=10):
+                await self.callback(app, f"journal:delete:{entry_id}", message_id=message_id)
+                card = request.replies[-1]
+                return card, card["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+
+            old_card, confirm = await open_confirmation()
+            await self.command(app, "/help")
+            await self.callback(app, "menu:back", message_id=11)
+            await self.callback(app, confirm, message_id=10, displayed=old_card)
+            self.assertIsNotNone(store.get(42, entry_id), "A stale confirmation deleted a trade after /help and Back")
+
+            for leave in ("/start", "menu:guide", "journal:history:0"):
+                with self.subTest(leave=leave):
+                    card, confirm = await open_confirmation()
+                    if leave == "/start":
+                        await self.command(app, leave)
+                    else:
+                        await self.callback(app, leave, message_id=10)
+                    await self.callback(app, confirm, message_id=10, displayed=card)
+                    self.assertIsNotNone(store.get(42, entry_id))
+
+            card, confirm = await open_confirmation()
+            await self.callback(app, confirm, user_id=51, chat_id=51, displayed=card)
+            await self.callback(app, confirm, message_id=11, displayed=card)
+            rewritten = confirm.rsplit(":", 1)[0] + f":{newest.id}"
+            await self.callback(app, rewritten, displayed=card)
+            self.assertEqual(store.stats(42).count, 2)
+            await self.callback(app, confirm, message_id=10, displayed=card)
+            await self.callback(app, confirm, message_id=10, displayed=card)
+            self.assertIsNone(store.get(42, entry_id))
+            self.assertIsNotNone(store.get(42, newest.id))
 
     async def test_journal_history_and_localized_stats_after_restart_with_no_cached_coins(self):
         from test_trade_journal import spot
@@ -1261,7 +1305,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             market._received_at -= CACHE_SECONDS + 1
             market._retry_at -= CACHE_SECONDS + 1
             await self.tap_lesson(application, request, "watch:c:0")
-            self.assertIn("Котировки устарели.", request.replies[-1]["caption"])
+            self.assertIn("Котировки устарели", request.replies[-1]["caption"])
             await self.tap_lesson(application, request, "watch:s:0")
             await self.tap_lesson(application, request, "market:cached_overview")
             self.assertEqual(len(requests), 1)
@@ -1336,6 +1380,56 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Your watchlist already has 20 coins.", request.replies[-1]["text"])
             self.assertNotIn("candidate", store.list_ids(42))
             self.assertEqual(len(requests), 1)
+
+    async def test_market_watchlist_portfolio_and_alerts_share_source_freshness(self):
+        from datetime import datetime, timedelta, timezone
+        from decimal import Decimal
+        from rvx_bot.market import MarketData
+        from rvx_bot.portfolio import Holding
+        from rvx_bot.price_alerts import AlertMonitor, fresh_coins
+        from test_market import market_row
+
+        now = datetime.now(timezone.utc)
+        for stamp, fresh in (
+            ((now - timedelta(hours=2)).isoformat(), False),
+            (None, False),
+            ("invalid", False),
+            (now.isoformat(), True),
+        ):
+            with self.subTest(stamp=stamp):
+                application, request, _ = self.application()
+                calls = []
+
+                def respond(query):
+                    calls.append(query)
+                    return httpx.Response(200, json=[market_row(
+                        "bitcoin", 1, symbol="BTC", current_price=50000, last_updated=stamp,
+                    )])
+
+                async with application, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                    market = application.bot_data["market_data"] = MarketData(client)
+                    application.bot_data["watchlist_store"].add(42, "bitcoin")
+                    portfolio = application.bot_data["portfolio_store"]
+                    if not portfolio.holdings(42):
+                        portfolio.add(42, Holding("bitcoin", Decimal(1), Decimal(45000)))
+                    for language, warning in (("ru", "устар"), ("uk", "застар"), ("en", "stale")):
+                        await self.callback(application, f"language:{language}")
+                        for action in ("menu:market", "market:gainers", "watch:s:0", "menu:portfolio"):
+                            with self.subTest(language=language, action=action):
+                                await self.callback(application, action)
+                                self.assertEqual(warning in request.replies[-1]["text"].lower(), not fresh)
+                        await self.callback(application, "watch:s:0")
+                        detail = request.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                        await self.callback(application, detail)
+                        self.assertEqual(warning in request.replies[-1]["text"].lower(), not fresh)
+                    self.assertEqual(bool(fresh_coins(market.cached_snapshot())), fresh)
+                    alerts = application.bot_data["alert_store"]
+                    with patch("rvx_bot.alert_store.time.time", return_value=(now - timedelta(hours=3)).timestamp()):
+                        alerts.add(42, "bitcoin", "up", Decimal(49000), "ru")
+                    bot = AsyncMock()
+                    await AlertMonitor(alerts, application.bot_data["language_store"], market, bot).check_once()
+                    self.assertEqual(bot.send_message.await_count, int(fresh))
+                    self.assertEqual(len(calls), 1)
 
     async def test_market_without_configured_key_shows_unavailable_and_goes_back(self):
         application, request, _ = self.application()
@@ -2553,6 +2647,62 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(source, reply)
         self.assertNotIn(wrong, reply)
         self.assertNotIn("https://example.org/unverified", reply)
+
+    async def test_russian_paragraph_in_any_ukrainian_news_block_is_corrected(self):
+        wrong = "Продажи автомобилей сократились. Экспорт увеличился"
+        fixed = "Продажі автомобілів скоротилися. Експорт зріс."
+        for block in ("happened", "matters", "unknown", "crypto", "stocks", "answer"):
+            with self.subTest(block=block):
+                calls = []
+
+                def gemini(query):
+                    calls.append(query)
+                    paragraph = wrong if len(calls) == 1 else fixed
+                    if block == "answer":
+                        return structured_response({"kind": "question", "answer": paragraph})
+                    fields = news_payload("Попит змінився.", "Відомі нові дані.", "Деталі невідомі.")
+                    if block in {"crypto", "stocks"}:
+                        fields[block] = {"relation": "indirect", "mechanism": paragraph}
+                    else:
+                        fields[block] = paragraph
+                    return structured_response(fields)
+
+                app, request, _ = self.application()
+                async with app, httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client:
+                    app.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+                    await app.start()
+                    try:
+                        await self.callback(app, "language:uk")
+                        await self.message(app, "Новина про продажі автомобілів")
+                    finally:
+                        await app.stop()
+                answer = request.replies[-1]["text"]
+                self.assertIn(fixed, answer)
+                self.assertNotIn(wrong, answer)
+                self.assertEqual(len(calls), 2)
+
+    async def test_persistent_russian_paragraph_returns_ukrainian_error_with_arithmetic(self):
+        wrong = "Продажи автомобилей сократились. Экспорт увеличился"
+        calls = []
+
+        def gemini(query):
+            calls.append(query)
+            return structured_response({"kind": "question", "answer": wrong})
+
+        app, request, _ = self.application()
+        async with app, httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client:
+            app.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await app.start()
+            try:
+                await self.callback(app, "language:uk")
+                await self.message(app, "Ціна зросла на 35% з $0,80 до $1,00")
+            finally:
+                await app.stop()
+        self.assertEqual(len(calls), 2)
+        answer = request.replies[-1]["text"]
+        self.assertIn(NEWS_COPY["uk"].language_unavailable, answer)
+        self.assertIn("+25%. У повідомленні заявлено: +35%.", answer)
+        self.assertNotIn(wrong, answer)
 
     async def test_persistent_language_failure_returns_localized_error_and_keeps_arithmetic(self):
         calls = []

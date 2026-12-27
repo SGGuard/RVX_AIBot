@@ -10,7 +10,7 @@ from telegram.ext import ContextTypes
 
 from .calculator import format_value, parse_value
 from .handlers import (
-    ALERT_DRAFT, JOURNAL_DRAFT, PORTFOLIO_DRAFT, back_row, end_calculator, private_menu_message, render_menu,
+    ALERT_DRAFT, JOURNAL_DELETE, JOURNAL_DRAFT, PORTFOLIO_DRAFT, back_row, end_calculator, private_menu_message, render_menu,
     user_language,
 )
 from .locales import CALCULATOR_COPY, COPY, SECTION_LABELS
@@ -25,9 +25,28 @@ from .watchlist_handlers import _coin_token
 
 JOURNAL_PATTERN = (
     r"^(?:menu:journal|journal:(?:add|stats|history:[0-9]{1,9}|(?:view|edit|delete):[0-9]{1,18}|"
-    r"step:[0-9a-f]{12}:(?:[0-9]|decimal|delete|clear|back|next|today|save|coins|page:[0-9]|pick:[0-9a-f]{32})))$"
+    r"remove:[0-9a-f]{12}:[0-9]{1,18}|step:[0-9a-f]{12}:(?:[0-9]|decimal|delete|clear|back|next|today|save|coins|page:[0-9]|pick:[0-9a-f]{32})))$"
 )
 COIN_PAGE_SIZE = 10
+DELETE_PREFIX = "journal:remove:"
+
+
+@dataclass(frozen=True)
+class DeleteConfirmation:
+    user_id: int
+    message_id: int
+    entry_id: int
+    token: str = field(default_factory=lambda: token_hex(6))
+
+
+async def discard_journal_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if (
+        query is not None and context.user_data is not None and JOURNAL_DELETE in context.user_data
+        and isinstance(query.data, str) and not query.data.startswith(DELETE_PREFIX)
+        and private_menu_message(query) is not None
+    ):
+        context.user_data.pop(JOURNAL_DELETE, None)
 
 
 def _button(label: str, action: str) -> InlineKeyboardButton:
@@ -248,9 +267,6 @@ async def _stats(store: TradeJournalStore, user_id: int, language: str):
 
 async def _persist(draft: Draft, store: TradeJournalStore, user_id: int, language: str) -> str:
     copy = JOURNAL_COPY[language]
-    if draft.mode == "delete":
-        deleted = await asyncio.to_thread(store.delete, user_id, draft.entry_id)
-        return copy.removed if deleted else copy.missing
     trade = draft.record()
     if draft.entry_id is not None:
         updated = await asyncio.to_thread(store.update, user_id, draft.entry_id, trade)
@@ -268,20 +284,31 @@ async def journal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if message is None or context.user_data is None or not isinstance(query.data, str):
         return
 
+    user_id = query.from_user.id
+    _, action, *args = query.data.split(":", 2)
+    if action == "remove":
+        pending = context.user_data.get(JOURNAL_DELETE)
+        token, entry_id = args[0].split(":")
+        if pending is None or (pending.user_id, pending.message_id, pending.entry_id, pending.token) != (
+            user_id, message.message_id, int(entry_id), token,
+        ):
+            return
+        context.user_data.pop(JOURNAL_DELETE, None)
     end_calculator(context)
     context.user_data.pop(ALERT_DRAFT, None)
     context.user_data.pop(PORTFOLIO_DRAFT, None)
+    if action != "step":
+        context.user_data.pop(JOURNAL_DRAFT, None)
+
     language = await user_language(query.from_user, context)
-    user_id = query.from_user.id
     store = context.bot_data["trade_journal_store"]
     market = context.bot_data.get("market_data")
     known = {coin.id: coin for coin in market.cached_snapshot().coins} if market is not None else {}
     copy = JOURNAL_COPY[language]
-    _, action, *args = query.data.split(":", 2)
-    if action != "step":
-        context.user_data.pop(JOURNAL_DRAFT, None)
-
-    if action == "journal":
+    if action == "remove":
+        deleted = await asyncio.to_thread(store.delete, user_id, pending.entry_id)
+        lines, rows = await _history(store, user_id, 0, language, copy.removed if deleted else copy.missing)
+    elif action == "journal":
         lines = [f"<b>📓 {SECTION_LABELS[language]['journal']}</b>", copy.intro]
         rows = [[_button(copy.add, "add")], [_button(copy.history, "history:0"), _button(copy.stats, "stats")], back_row(language)]
     elif action == "history":
@@ -297,12 +324,10 @@ async def journal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         token, command = args[0].split(":", 1)
         if draft is None or draft.token != token or draft.message_id != message.message_id:
             return
-        if command == "save" and draft.mode in {"review", "delete"}:
+        if command == "save" and draft.mode == "review":
             notice = await _persist(draft, store, user_id, language)
             context.user_data.pop(JOURNAL_DRAFT, None)
             lines, rows = await _history(store, user_id, 0, language, notice)
-        elif draft.mode == "delete":
-            return
         else:
             error = _advance(draft, command, known, language)
             lines, rows = _draft_view(draft, known, language, error)
@@ -316,10 +341,13 @@ async def journal_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             context.user_data[JOURNAL_DRAFT] = draft
             lines, rows = _draft_view(draft, known, language)
         elif action == "delete":
-            draft = Draft(message.message_id, entry_id=entry.id, mode="delete")
-            context.user_data[JOURNAL_DRAFT] = draft
+            pending = DeleteConfirmation(user_id, message.message_id, entry.id)
+            context.user_data[JOURNAL_DELETE] = pending
             lines = [f"<b>{copy.delete} · {escape(entry.trade.coin_id[:36])}</b>", entry.trade.traded_on.isoformat()]
-            rows = [[draft.button(copy.confirm_delete, "save")], [_button(COPY[language].back_button, f"view:{entry.id}")]]
+            rows = [
+                [_button(copy.confirm_delete, f"remove:{pending.token}:{entry.id}")],
+                [_button(COPY[language].back_button, f"view:{entry.id}")],
+            ]
         else:
             lines = _summary(entry.trade, known.get(entry.trade.coin_id), language)
             rows = [[_button(copy.edit, f"edit:{entry.id}"), _button(copy.delete, f"delete:{entry.id}")],

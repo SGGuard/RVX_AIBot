@@ -34,7 +34,7 @@ from .practice_store import PracticeStore
 from .price_alerts import AlertMonitor
 from .profile_handlers import profile_callback
 from .resource_handlers import RESOURCE_PATTERN, resource_callback
-from .trade_journal_handlers import JOURNAL_PATTERN, journal_callback
+from .trade_journal_handlers import JOURNAL_PATTERN, discard_journal_confirmation, journal_callback
 from .trade_journal_store import TradeJournalStore
 from .watchlist_handlers import WATCHLIST_PATTERN, watchlist_callback
 from .watchlist_store import WatchlistStore
@@ -156,6 +156,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(alert_callback, pattern=ALERT_PATTERN))
     application.add_handler(CallbackQueryHandler(watchlist_callback, pattern=WATCHLIST_PATTERN))
     application.add_handler(CallbackQueryHandler(portfolio_callback, pattern=PORTFOLIO_PATTERN))
+    application.add_handler(CallbackQueryHandler(discard_journal_confirmation), group=-1)
     application.add_handler(CallbackQueryHandler(journal_callback, pattern=JOURNAL_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))

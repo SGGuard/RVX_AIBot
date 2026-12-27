@@ -25,6 +25,9 @@ _UK_WORDS = frozenset(
 # Shared words and named entities are weak evidence. Distinctive letters in
 # lowercase prose help distinguish the two languages without flagging names.
 _SHARED = _RU_WORDS & _UK_WORDS
+# Russian stems paired with reflexive past-tense endings. The endings alone
+# are ambiguous (e.g. Ukrainian «зібрались»), so do not match them on their own.
+_RU_CHANGE_VERB = re.compile(r"(?:сократи|увеличи|снизи|измени)л[аио]?(?:ся|сь)")
 
 
 def has_wrong_language(fields: tuple[str, ...], expected: str) -> bool:
@@ -44,7 +47,10 @@ def has_wrong_language(fields: tuple[str, ...], expected: str) -> bool:
             lower = word.casefold()
             if lower in _SHARED:
                 continue
-            if lower in _RU_WORDS or (word.islower() and any(letter in lower for letter in "ыэъё")):
+            russian_prose = word.islower() and (
+                any(letter in lower for letter in "ыэъё") or _RU_CHANGE_VERB.fullmatch(lower)
+            )
+            if lower in _RU_WORDS or russian_prose:
                 russian.add(lower)
             if lower in _UK_WORDS or (word.islower() and any(letter in lower for letter in "іїєґ")):
                 ukrainian.add(lower)

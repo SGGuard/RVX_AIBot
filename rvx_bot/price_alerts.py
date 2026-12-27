@@ -10,7 +10,7 @@ from telegram.error import BadRequest, NetworkError, TelegramError
 from .alert_store import AlertStore, PriceAlert
 from .alert_text import alert_notification
 from .language_store import LanguageStore
-from .market import CACHE_SECONDS, MarketCoin, MarketData, MarketSnapshot
+from .market import MarketCoin, MarketData, MarketSnapshot, quote_time_is_fresh
 
 
 logger = logging.getLogger("rvx_bot")
@@ -21,7 +21,7 @@ SEND_TIMEOUT = 12
 def _fresh_quote(coin: MarketCoin, now: datetime) -> bool:
     return (
         coin.price is not None and coin.price.is_finite() and coin.price > 0
-        and coin.updated is not None and 0 <= (now - coin.updated).total_seconds() <= CACHE_SECONDS
+        and quote_time_is_fresh(coin.updated, now)
     )
 
 
