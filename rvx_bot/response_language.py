@@ -25,6 +25,8 @@ _UK_WORDS = frozenset(
 # Shared words and named entities are weak evidence. Distinctive letters in
 # lowercase prose help distinguish the two languages without flagging names.
 _SHARED = _RU_WORDS & _UK_WORDS
+# Unambiguous Ukrainian prize inflections in prose, even when the rest of the field is Russian.
+_UK_PRIZE_FORMS = frozenset({"призів", "призові", "призовий", "призових"})
 # Russian stems paired with reflexive past-tense endings. The endings alone
 # are ambiguous (e.g. Ukrainian «зібрались»), so do not match them on their own.
 _RU_CHANGE_VERB = re.compile(r"(?:сократи|увеличи|снизи|измени)л[аио]?(?:ся|сь)")
@@ -45,6 +47,8 @@ def has_wrong_language(fields: tuple[str, ...], expected: str) -> bool:
         cyrillic = [word for word in _CYRILLIC.findall(text) if not word.isupper()]
         for word in cyrillic:
             lower = word.casefold()
+            if expected == "Russian" and lower in _UK_PRIZE_FORMS:
+                return True
             if lower in _SHARED:
                 continue
             russian_prose = word.islower() and (

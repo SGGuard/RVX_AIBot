@@ -170,12 +170,15 @@ async def explain_news(
         if explanation.kind == "trade":
             paragraphs.append(copy.trade_note)
     else:
-        markets = "\n".join(
+        markets = [
             market_line(label, impact, copy)
             for label, impact in zip(copy.market_labels, (explanation.crypto, explanation.stocks))
-        )
-        sections = (explanation.happened, explanation.matters, explanation.unknown, markets)
-        paragraphs = [f"{heading}\n{section}" for heading, section in zip(copy.headings, sections)]
+        ]
+        if explanation.asset is not None and explanation.asset.relation != "not_established":
+            markets.insert(0, market_line(copy.asset_label, explanation.asset, copy))
+        headings = (copy.material_headings.get(explanation.kind, copy.headings[0]), *copy.headings[1:])
+        sections = (explanation.happened, explanation.matters, explanation.unknown, "\n".join(markets))
+        paragraphs = [f"{heading}\n{section}" for heading, section in zip(headings, sections)]
     if calculation:
         paragraphs.append(calculation)
     if missing_image:

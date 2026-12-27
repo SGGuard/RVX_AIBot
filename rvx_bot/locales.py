@@ -344,6 +344,8 @@ class NewsCopy:
     image_skipped: str
     headings: tuple[str, str, str, str]
     market_labels: tuple[str, str]
+    asset_label: str
+    material_headings: dict[str, str]
     market_relations: dict[str, str]
     trade_note: str
 
@@ -366,6 +368,13 @@ NEWS_COPY = {
         "Не все изображения удалось учесть в разборе.",
         ("Что произошло", "Почему это важно", "Чего пока не знаем", "Влияние на рынки"),
         ("Криптовалюты", "Фондовый рынок и индексы"),
+        "Отдельный актив или компания",
+        {
+            "analysis": "Что показывает обзор",
+            "announcement": "Что объявили",
+            "vacancy": "Что предлагают в вакансии",
+            "educational_material": "О чём материал",
+        },
         {"direct": "прямое", "indirect": "косвенное", "not_established": "связь не установлена"},
         "Это разбор идеи автора поста. RVX не даёт торгового сигнала.",
     ),
@@ -386,6 +395,13 @@ NEWS_COPY = {
         "Не всі зображення вдалося врахувати в розборі.",
         ("Що сталося", "Чому це важливо", "Чого поки не знаємо", "Вплив на ринки"),
         ("Криптовалюти", "Фондовий ринок та індекси"),
+        "Окремий актив або компанія",
+        {
+            "analysis": "Що показує огляд",
+            "announcement": "Що оголосили",
+            "vacancy": "Що пропонують у вакансії",
+            "educational_material": "Про що матеріал",
+        },
         {"direct": "прямий", "indirect": "непрямий", "not_established": "зв’язок не встановлено"},
         "Це розбір ідеї автора допису. RVX не дає торгового сигналу.",
     ),
@@ -406,6 +422,13 @@ NEWS_COPY = {
         "Some images couldn’t be included in this explanation.",
         ("What happened", "Why it matters", "What we don’t know yet", "Market impact"),
         ("Crypto", "Stocks and indices"),
+        "Individual asset or company",
+        {
+            "analysis": "What the analysis shows",
+            "announcement": "What was announced",
+            "vacancy": "What the job offers",
+            "educational_material": "What the material teaches",
+        },
         {"direct": "direct", "indirect": "indirect", "not_established": "no link established"},
         "This explains the author’s idea. RVX is not issuing a trading signal.",
     ),
