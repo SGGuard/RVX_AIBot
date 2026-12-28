@@ -177,7 +177,13 @@ async def explain_news(
         if explanation.asset is not None and explanation.asset.relation != "not_established":
             markets.insert(0, market_line(copy.asset_label, explanation.asset, copy))
         headings = (copy.material_headings.get(explanation.kind, copy.headings[0]), *copy.headings[1:])
-        sections = (explanation.happened, explanation.matters, explanation.unknown, "\n".join(markets))
+        sections = (explanation.happened, explanation.matters, explanation.unknown)
+        facts = [
+            fact for fact in explanation.key_facts.splitlines()
+            if fact.strip() and all(fact.strip().casefold() not in section.casefold() for section in sections)
+        ]
+        opening = "\n".join((explanation.happened, *facts[:3]))
+        sections = (opening, explanation.matters, explanation.unknown, "\n".join(markets))
         paragraphs = [f"{heading}\n{section}" for heading, section in zip(headings, sections)]
     if calculation:
         paragraphs.append(calculation)

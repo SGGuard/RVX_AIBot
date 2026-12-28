@@ -278,11 +278,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2, 1])
-        self.assertEqual(keyboard[0][1], {
+        self.assertEqual([len(row) for row in keyboard], [2] * 6)
+        self.assertEqual(keyboard[-1][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
-        self.assertEqual(keyboard[0][0]["callback_data"], "menu:bookmarks")
+        self.assertEqual(keyboard[0][0]["callback_data"], "menu:market")
         self.assertIn("/settings", request.replies[1]["text"])
         self.assertCountEqual(request.command_languages, ["ru", "uk", None])
         self.assertTrue(request.closed)
@@ -363,7 +363,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.command(application, "/start")
                         self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
                         self.assertEqual(
-                            request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
+                            request.replies[-1]["reply_markup"]["inline_keyboard"][-1][1]["callback_data"],
                             "language:open",
                         )
                     await self.command(application, "/help")
@@ -610,9 +610,18 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель", "📓 Дневник сделок", "📈 Фондовый рынок"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель", "📓 Щоденник угод", "📈 Фондовий ринок"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio", "📓 Trade journal", "📈 Stock market"],
+            "ru": [
+                "📊 Крипторынок", "📈 Фондовый рынок", "💼 Портфель", "📓 Дневник сделок", "🧮 Калькулятор", "🔖 Закладки",
+                "📚 Уроки", "🎯 Задания", "📚 Ресурсы", "📖 Как пользоваться", "👤 Профиль", "⚙️ Настройки",
+            ],
+            "uk": [
+                "📊 Крипторинок", "📈 Фондовий ринок", "💼 Портфель", "📓 Щоденник угод", "🧮 Калькулятор", "🔖 Закладки",
+                "📚 Уроки", "🎯 Завдання", "📚 Ресурси", "📖 Як користуватися", "👤 Профіль", "⚙️ Налаштування",
+            ],
+            "en": [
+                "📊 Crypto market", "📈 Stock market", "💼 Portfolio", "📓 Trade journal", "🧮 Calculator", "🔖 Bookmarks",
+                "📚 Lessons", "🎯 Exercises", "📚 Resources", "📖 How to use RVX", "👤 Profile", "⚙️ Settings",
+            ],
         }
         market_guide = {
             "ru": ("в списке наблюдения", "ценового уведомления", "Цены обновляются с задержкой", "уведомления могут прийти позже"),
@@ -635,46 +644,55 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2, 1])
+                    self.assertEqual([len(row) for row in keyboard], [2] * 6)
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio", "menu:journal", "menu:stocks"],
+                        [
+                            "menu:market", "menu:stocks", "menu:portfolio", "menu:journal",
+                            "menu:calculator", "menu:bookmarks", "menu:lessons", "menu:quests",
+                            "menu:resources", "menu:guide", "menu:profile", "language:open",
+                        ],
                     )
-                    for section in ("guide", "roadmap", "guide"):
-                        await self.callback(
-                            application, f"menu:{section}", user_id=user_id, chat_id=user_id,
-                            from_photo=True, locale=language,
-                        )
-                        response = request.replies[-1]
-                        caption = response["caption"]
+
+                    async def tap(action):
+                        await self.tap_lesson(application, request, action, user_id=user_id, locale=language)
                         self.assertEqual(request.endpoints[-1], "editMessageCaption")
-                        self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
-                        if section == "guide":
-                            self.assertIn(COPY[language].guide, caption)
-                            self.assertIn(link_limits[language], caption)
-                            for section in ("bookmarks", "lessons", "glossary", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal", "stocks"):
-                                self.assertIn(SECTION_LABELS[language][section], caption)
-                            for detail in market_guide[language]:
-                                self.assertIn(detail, caption)
-                        else:
-                            self.assertIn(COPY[language].roadmap_intro, caption)
-                            self.assertNotIn(SECTION_LABELS[language]["calculator"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["lessons"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["profile"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["quests"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["resources"], caption)
-                            for name, group in zip(COPY[language].roadmap_groups, ROADMAP_GROUPS):
-                                labels = ", ".join(SECTION_LABELS[language][item] for item in group)
-                                self.assertIn(f"<b>{name}</b>\n{labels}", caption)
-                        self.assertEqual(response["reply_markup"]["inline_keyboard"], [[{
-                            "text": COPY[language].back_button, "callback_data": "menu:back",
-                        }]])
-                        await self.callback(
-                            application, "menu:back", user_id=user_id, chat_id=user_id, from_photo=True, locale=language,
-                        )
-                        self.assertEqual(request.replies[-1]["caption"], welcome_card["caption"])
-                        self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"], keyboard)
+                        self.assertEqual(request.replies[-1]["message_id"], 10)
+                        self.assertLessEqual(len(request.replies[-1]["caption"].encode("utf-16-le")) // 2, 1024)
+
+                    await tap("menu:guide")
+                    guide = request.replies[-1]
+                    caption = guide["caption"]
+                    copy = COPY[language]
+                    self.assertIn(copy.guide, caption)
+                    self.assertIn(link_limits[language], caption)
+                    for section in ("bookmarks", "lessons", "glossary", "quests", "profile", "calculator", "resources",
+                                    "market", "portfolio", "journal", "stocks"):
+                        self.assertIn(SECTION_LABELS[language][section], caption)
+                    for detail in market_guide[language]:
+                        self.assertIn(detail, caption)
+                    self.assertEqual(guide["reply_markup"]["inline_keyboard"], [
+                        [{"text": copy.roadmap_button, "callback_data": "menu:guide_roadmap"}],
+                        [{"text": copy.back_button, "callback_data": "menu:back"}],
+                    ])
+
+                    await tap("menu:guide_roadmap")
+                    roadmap = request.replies[-1]
+                    self.assertIn(copy.roadmap_intro, roadmap["caption"])
+                    for section in ("calculator", "lessons", "profile", "quests", "resources"):
+                        self.assertNotIn(SECTION_LABELS[language][section], roadmap["caption"])
+                    for name, group in zip(copy.roadmap_groups, ROADMAP_GROUPS):
+                        labels = ", ".join(SECTION_LABELS[language][item] for item in group)
+                        self.assertIn(f"<b>{name}</b>\n{labels}", roadmap["caption"])
+                    self.assertEqual(roadmap["reply_markup"]["inline_keyboard"], [
+                        [{"text": copy.back_button, "callback_data": "menu:guide"}],
+                    ])
+                    await tap("menu:guide")
+                    self.assertEqual(request.replies[-1]["caption"], guide["caption"])
+                    await tap("menu:back")
+                    self.assertEqual(request.replies[-1]["caption"], welcome_card["caption"])
+                    self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"], keyboard)
                     for action, expected in (
                         ("language:open", COPY[language].language_prompt),
                         ("menu:bookmarks", BOOKMARK_COPY[language].empty),
@@ -695,6 +713,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         application, request, _ = self.application()
         async with application:
             await self.callback(application, "menu:guide")
+            self.assertIn(COPY["ru"].guide, request.replies[-1]["text"])
+            await self.tap_lesson(application, request, "menu:guide_roadmap")
+            self.assertIn(COPY["ru"].roadmap_intro, request.replies[-1]["text"])
+            self.assertEqual(request.endpoints[-1], "editMessageText")
+            await self.tap_lesson(application, request, "menu:guide")
             self.assertIn(COPY["ru"].guide, request.replies[-1]["text"])
             await self.callback(application, "menu:back")
             self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
@@ -1222,9 +1245,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(task.done())
                 self.assertEqual(len(http_requests), 0)
                 for index, (language, labels) in enumerate({
-                    "ru": ("Рынок · Обзор", "Топ роста 24ч", "Топ падения 24ч", "Топ-100 по капитализации", "$20,25", "Цена —"),
-                    "uk": ("Ринок · Огляд", "Топ зростання 24г", "Топ падіння 24г", "Топ-100 за капіталізацією", "$20,25", "Ціна —"),
-                    "en": ("Market · Overview", "Top gainers 24h", "Top losers 24h", "Top 100 by market cap", "$20.25", "Price —"),
+                    "ru": ("Крипторынок · Обзор", "Топ роста 24ч", "Топ падения 24ч", "Топ-100 по капитализации", "$20,25", "Цена —"),
+                    "uk": ("Крипторинок · Огляд", "Топ зростання 24г", "Топ падіння 24г", "Топ-100 за капіталізацією", "$20,25", "Ціна —"),
+                    "en": ("Crypto market · Overview", "Top gainers 24h", "Top losers 24h", "Top 100 by market cap", "$20.25", "Price —"),
                 }.items()):
                     with self.subTest(language=language):
                         user_id = 42 + index
@@ -2407,7 +2430,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
             self.assertEqual(request.endpoints[-1], "editMessageText")
             self.assertEqual(
-                request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
+                request.replies[-1]["reply_markup"]["inline_keyboard"][-1][1]["callback_data"],
                 "language:open",
             )
 
@@ -2820,7 +2843,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("tools", body)
             payload = {**news_payload(happened, matters, unknown), "kind": kind}
             if text.startswith("Exchange hack"):
-                payload["asset"] = {"relation": "direct", "mechanism": "По данным трекера, взлом затронул кошельки биржи."}
+                payload["asset"] = {
+                    "relation": "direct", "basis": "observed_financial_effect",
+                    "mechanism": "По оценке трекера, возможный убыток биржи составляет $8 млн.",
+                }
             return structured_response(payload)
 
         app, request, _ = self.application()
@@ -2899,6 +2925,121 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("получения призов", reply)
                     self.assertIn("7 дней, иначе приз аннулируется", reply)
                     self.assertIn("Денежные призы выплатят в течение 7 дней", reply)
+
+    async def test_article_details_and_negative_funding_use_one_generation_each(self):
+        article = (
+            "Индекс альтсезона снизился с 65 до 35 после максимума 72. "
+            "Окно расчёта составляет 90 дней. Порог составляет 75% альткоинов, обогнавших BTC. "
+            "Превосходство в сравнении с BTC не гарантирует роста портфеля в долларах. "
+            "Показатель сравнивает относительную динамику, поэтому обе стороны могут потерять в цене. "
+            "Автор оценивает изменение доли альткоинов, показавших более высокий результат, и отдельно обсуждает риск."
+        )
+        analysis = {
+            **news_payload("Индекс альтсезона снизился с 65 до 35.",
+                           "Опережение BTC не гарантирует роста портфеля в долларах.",
+                           "Будущая доходность неизвестна."),
+            "kind": "analysis",
+            "key_facts": "Максимум 72.\nОкно расчёта 90 дней, порог 75%.\nИндекс альтсезона снизился с 65 до 35.",
+        }
+        cases = [
+            ("Альтсезон закончился?\n\n" + article, "ru", analysis,
+             ("65 до 35", "Максимум 72", "90 дней", "75%", "не гарантирует роста"), True),
+            ("Обзор альтсезона\n\n" + article, "ru", analysis,
+             ("65 до 35", "Максимум 72", "90 дней", "75%", "не гарантирует роста"), False),
+            (
+                "RollerCoin Epic Taste Test: all conditions, 4.5 billion GH/s, 36% bonus; no total cost reported.",
+                "uk", {
+                    **news_payload("RollerCoin оголосив Epic Taste Test.",
+                                   "Нагорода лише за виконання всіх умов.",
+                                   "Вартість проходження невідома."),
+                    "kind": "announcement", "key_facts": "4,5 млрд GH/s (4,5 EH/s) і бонус 36%.",
+                }, ("Epic Taste Test", "4,5 млрд GH/s (4,5 EH/s)", "36%", "всіх умов", "Вартість проходження невідома"), False,
+            ),
+            (
+                "Claude/Proteo-R2: quality improved after data were restored; two models were trained on modified data.",
+                "en", {
+                    **news_payload("The researchers reported better quality after restoring the data.",
+                                   "They trained two models on modified data.",
+                                   "Their explanation for why the data were removed remains a hypothesis."),
+                    "kind": "analysis",
+                }, ("better quality after restoring", "two models on modified data", "remains a hypothesis"), False,
+            ),
+            (
+                "Binance × DOROFEEVA: форму заповнити за 7 днів, інакше приз анулюють. Грошова виплата за 7 днів.",
+                "ru", {
+                    **news_payload("Binance × DOROFEEVA объявили акцию.",
+                                   "Форму надо заполнить за 7 дней, иначе приз аннулируется.",
+                                   "Финансовые последствия для Binance неизвестны."),
+                    "kind": "announcement", "key_facts": "Денежные призы выплатят в течение 7 дней.",
+                    "asset": {"relation": "direct", "basis": "association_only", "mechanism": "Акция проходит на Binance."},
+                }, ("Binance × DOROFEEVA", "7 дней, иначе приз аннулируется", "в течение 7 дней"), False,
+            ),
+        ]
+        for language, question, answer in (
+            ("ru", "Кто платит при отрицательном funding?",
+             "Шорты платят лонгам. Знак ставки может отличаться от знака разницы спотовой и фьючерсной цен."),
+            ("uk", "Хто платить за від’ємного funding?",
+             "Шорти платять лонгам. Знак ставки може відрізнятися від знака різниці між цінами споту й ф’ючерсу."),
+            ("en", "Who pays when funding is negative?",
+             "Shorts pay longs. Funding can have a different sign from the spot–futures price difference."),
+        ):
+            cases.append((question, language, {"kind": "education", "answer": answer}, (answer,), False))
+        by_input = {case[0]: case for case in cases}
+        calls = []
+
+        def gemini(query):
+            body = json.loads(query.content)
+            text = body["contents"][0]["parts"][0]["text"]
+            calls.append(text)
+            _, language, payload, _, headline = by_input[text]
+            prompt = body["systemInstruction"]["parts"][0]["text"]
+            schema = body["generationConfig"]["responseJsonSchema"]["properties"]
+            self.assertIn({"ru": "Russian", "uk": "Ukrainian", "en": "English"}[language], prompt)
+            self.assertIn("assess the lead and body together", prompt)
+            self.assertIn("with or without a question in its headline", prompt)
+            self.assertEqual("substantial body" in prompt, headline)
+            self.assertEqual("question" in schema["kind"]["enum"], not headline)
+            self.assertEqual("education" in schema["kind"]["enum"], not headline)
+            for rule in ("key_facts", "short position holders pay long position holders",
+                         "does not establish the sign", "a hypothesis unless demonstrated", "association alone"):
+                self.assertIn(rule, prompt)
+            self.assertIn("basis", schema["asset"]["required"])
+            return structured_response(payload)
+
+        app, request, _ = self.application()
+        async with app, httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client:
+            explainer = GeminiNewsExplainer(client)
+            app.bot_data["news_explainer"] = explainer
+            await app.start()
+            try:
+                for user_id, (text, language, *_) in enumerate(cases, start=100):
+                    app.bot_data["language_store"].set(user_id, language)
+                    await self.message(app, text, user_id=user_id, locale="en")
+            finally:
+                await app.stop()
+
+        self.assertCountEqual(calls, by_input.keys())
+        self.assertEqual(len(explainer.budget.requests), len(cases))
+        by_user = {item["chat_id"]: item["text"] for item in request.replies}
+        self.assertEqual(by_user[100], by_user[101])
+        for user_id, (text, language, payload, expected, _) in enumerate(cases, start=100):
+            with self.subTest(text=text):
+                reply = by_user[user_id]
+                for fact in expected:
+                    self.assertIn(fact, reply)
+                copy = NEWS_COPY[language]
+                if payload["kind"] == "education":
+                    self.assertEqual(reply, payload["answer"])
+                else:
+                    self.assertTrue(reply.startswith(copy.material_headings[payload["kind"]]))
+                    self.assertIn(copy.headings[3], reply)
+                if text.startswith("Binance"):
+                    self.assertNotIn(copy.asset_label, reply)
+                    self.assertNotIn("Акция проходит на Binance.", reply)
+                    for label in copy.market_labels:
+                        self.assertIn(f"{label} — связь не установлена.", reply)
+                if user_id in (100, 101):
+                    self.assertEqual(reply.count("Индекс альтсезона снизился с 65 до 35."), 1)
 
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
         cases = {
@@ -2996,7 +3137,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
     async def test_russian_paragraph_in_any_ukrainian_news_block_is_corrected(self):
         wrong = "Продажи автомобилей сократились. Экспорт увеличился"
         fixed = "Продажі автомобілів скоротилися. Експорт зріс."
-        for block in ("happened", "matters", "unknown", "asset", "crypto", "stocks", "answer"):
+        for block in ("happened", "matters", "unknown", "key_facts", "asset", "crypto", "stocks", "answer"):
             with self.subTest(block=block):
                 calls = []
 
@@ -3008,6 +3149,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     fields = news_payload("Попит змінився.", "Відомі нові дані.", "Деталі невідомі.")
                     if block in {"asset", "crypto", "stocks"}:
                         fields[block] = {"relation": "indirect", "mechanism": paragraph}
+                        if block == "asset":
+                            fields[block]["basis"] = "documented_financial_exposure"
                     else:
                         fields[block] = paragraph
                     return structured_response(fields)
