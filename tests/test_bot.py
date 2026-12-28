@@ -14,7 +14,7 @@ from telegram.error import BadRequest, TimedOut
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
-from rvx_bot.__main__ import build_application, log_update_error
+from rvx_bot.__main__ import build_application, log_update_error, register_commands
 from rvx_bot.config import ConfigurationError, Settings
 from rvx_bot.glossary import CATEGORY_TITLES, TERMS
 from rvx_bot.lesson_handlers import COURSE_COPY, MODULES
@@ -57,6 +57,9 @@ class TelegramStub(BaseRequest):
         self.photo_file_id = "test"
         self.endpoints = []
         self.command_languages = []
+        self.command_requests = []
+        self.removed_commands = []
+        self.chat_type = "private"
         self.callback_answers = []
         self.closed = False
 
@@ -93,6 +96,13 @@ class TelegramStub(BaseRequest):
             result = True
         elif endpoint == "setMyCommands":
             self.command_languages.append(request_data.parameters.get("language_code"))
+            self.command_requests.append(request_data.parameters)
+            result = True
+        elif endpoint == "getChat":
+            result = {"id": request_data.parameters["chat_id"], "type": self.chat_type,
+                      "accent_color_id": 0, "max_reaction_count": 1}
+        elif endpoint == "deleteMyCommands":
+            self.removed_commands.append(request_data.parameters)
             result = True
         elif endpoint == "getFile":
             file_id = request_data.parameters["file_id"]
@@ -365,6 +375,44 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Содержимое сообщений не попадает в статистику.", request.replies[-1]["text"])
             await self.command(app, "/stats")
             self.assertIn("Не удалось получить статистику", request.replies[-1]["text"])
+
+    async def test_stats_command_menu_only_for_the_verified_private_chat(self):
+        from rvx_bot.analytics_copy import STATS_COPY
+
+        app, request, _ = self.application(admin_user_id=42)
+        scope_path = self.db.with_suffix(".stats-menu-owner")
+        async with app:
+            await register_commands(app, 42, scope_path)
+        public = [item for item in request.command_requests if "scope" not in item]
+        private = [item for item in request.command_requests if "scope" in item]
+        self.assertEqual(len(public), 3)
+        self.assertEqual(len(private), 3)
+        for item in public:
+            self.assertEqual([command["command"] for command in item["commands"]], ["start", "help", "settings"])
+        for item in private:
+            locale = item.get("language_code", "en")
+            self.assertEqual(item["scope"], {"type": "chat", "chat_id": 42})
+            self.assertEqual([command["command"] for command in item["commands"]], ["start", "help", "settings", "stats"])
+            self.assertEqual(item["commands"][-1]["description"], STATS_COPY[locale].title)
+        self.assertEqual(scope_path.read_text(), "42")
+
+    async def test_disabled_admin_removes_persisted_scope_and_group_is_never_registered(self):
+        scope_path = self.db.with_suffix(".stats-menu-owner")
+        scope_path.write_text("42")
+        app, request, _ = self.application()
+        async with app:
+            await register_commands(app, None, scope_path)
+            self.assertEqual(len(request.removed_commands), 3)
+            self.assertCountEqual([item.get("language_code") for item in request.removed_commands], ["ru", "uk", None])
+            self.assertTrue(all(item["scope"] == {"type": "chat", "chat_id": 42} for item in request.removed_commands))
+            self.assertFalse(scope_path.exists())
+            self.assertNotIn("getChat", request.endpoints)
+
+            request.chat_type = "supergroup"
+            with self.assertLogs("rvx_bot", level="WARNING"):
+                await register_commands(app, 43, scope_path)
+        self.assertFalse(scope_path.exists())
+        self.assertTrue(all("scope" not in item and len(item["commands"]) == 3 for item in request.command_requests))
 
     async def test_commands_and_application_shutdown(self):
         application, request, polling_request = self.application()

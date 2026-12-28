@@ -2,9 +2,12 @@ import asyncio
 import logging
 import sqlite3
 from contextlib import suppress
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import httpx
-from telegram import BotCommand, Update
+from telegram import BotCommand, BotCommandScopeChat, Update
+from telegram.constants import ChatType
 from telegram.error import TelegramError
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters,
@@ -12,6 +15,7 @@ from telegram.ext import (
 
 from .alert_handlers import ALERT_PATTERN, alert_callback
 from .alert_store import AlertStore
+from .analytics_copy import STATS_COPY
 from .analytics_handlers import STATS_PATTERN, observe_usage, stats_callback, stats_command
 from .analytics_store import ANALYTICS_STORE, AnalyticsStore, purge_old_events
 from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
@@ -58,19 +62,64 @@ async def log_update_error(update: object, context: ContextTypes.DEFAULT_TYPE) -
     logger.error("Telegram handler failed (%s)", type(context.error).__name__)
 
 
-async def register_commands(application: Application) -> None:
+def _remember_stats_scope(path: Path, owner: int) -> None:
+    with NamedTemporaryFile(dir=path.parent, prefix=".stats-menu-", delete=False) as temporary:
+        staged = Path(temporary.name)
+        try:
+            temporary.write(str(owner).encode("ascii"))
+            temporary.flush()
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+async def register_commands(application: Application, owner: int | None, scope_path: Path) -> None:
+    menus = {}
     for language, copy in COPY.items():
+        code = None if language == DEFAULT_LANGUAGE else language
         commands = [
             BotCommand("start", copy.start_description),
             BotCommand("help", copy.help_description),
             BotCommand("settings", copy.settings_description),
         ]
+        menus[language] = (code, commands)
         try:
-            await application.bot.set_my_commands(
-                commands, language_code=None if language == DEFAULT_LANGUAGE else language
-            )
+            await application.bot.set_my_commands(commands, language_code=code)
         except TelegramError as error:
             logger.warning("Could not update Telegram commands (%s)", type(error).__name__)
+
+    try:
+        try:
+            previous = int(await asyncio.to_thread(scope_path.read_text, encoding="ascii"))
+            if not 0 < previous < 2**52:
+                raise ValueError("Invalid Telegram command scope")
+        except FileNotFoundError:
+            previous = None
+        if previous is not None and previous != owner:
+            # Telegram retains scoped commands across restarts and configuration changes.
+            for code, _ in menus.values():
+                await application.bot.delete_my_commands(scope=BotCommandScopeChat(previous), language_code=code)
+            await asyncio.to_thread(scope_path.unlink, missing_ok=True)
+        if owner is None:
+            return
+        chat = await application.bot.get_chat(owner)
+        if chat.id != owner or chat.type != ChatType.PRIVATE:
+            logger.warning("Could not verify a private chat for the Telegram stats menu")
+            return
+
+        # Record the scope before registration so that even a partial update can be removed.
+        if previous != owner:
+            await asyncio.to_thread(_remember_stats_scope, scope_path, owner)
+        scope = BotCommandScopeChat(owner)
+        for language, (code, commands) in menus.items():
+            await application.bot.set_my_commands(
+                [*commands, BotCommand("stats", STATS_COPY[language].title)],
+                language_code=code,
+                scope=scope,
+            )
+        logger.info("Telegram stats menu registered in the configured private chat.")
+    except (TelegramError, OSError, ValueError) as error:
+        logger.warning("Could not update the Telegram stats menu (%s)", type(error).__name__)
 
 
 def build_application(settings: Settings) -> Application:
@@ -100,7 +149,7 @@ def build_application(settings: Settings) -> Application:
             logger.warning("Analytics startup unavailable (%s)", type(error).__name__)
 
     async def initialize(application: Application) -> None:
-        await register_commands(application)
+        await register_commands(application, settings.admin_user_id, settings.language_db.with_suffix(".stats-menu-owner"))
         if analytics is not None:
             application.bot_data["analytics_purge_task"] = asyncio.create_task(purge_old_events(analytics))
         calendar_client = httpx.AsyncClient(headers={"User-Agent": "RVX_AIBot/1.0 (public release calendar)"})
