@@ -74,6 +74,10 @@ def _response_schema(language: str, *, material_headline: bool = False) -> dict:
 class NewsUnavailable(RuntimeError):
     """The provider did not return a usable explanation."""
 
+    def __init__(self, reason: str, *, timed_out: bool = False) -> None:
+        super().__init__(reason)
+        self.timed_out = timed_out or reason == "timeout"
+
 
 @dataclass
 class RequestWindow:
@@ -143,8 +147,8 @@ class GeminiNewsExplainer:
             raise NewsUnavailable(f"http_{error.response.status_code}") from None
         except (httpx.TimeoutException, asyncio.TimeoutError):
             if window.correcting_language:
-                raise NewsUnavailable("language_mismatch") from None
-            raise NewsUnavailable("retry_failed" if window.retry_used else "timeout") from None
+                raise NewsUnavailable("language_mismatch", timed_out=True) from None
+            raise NewsUnavailable("retry_failed" if window.retry_used else "timeout", timed_out=True) from None
         except httpx.RequestError:
             raise NewsUnavailable("retry_failed" if window.retry_used else "network") from None
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
@@ -199,6 +203,8 @@ class GeminiNewsExplainer:
                 TEXT_DEADLINE, window, allow_retry=False,
             )
             answer = _decode_answer(body["candidates"][0])
+        except (httpx.TimeoutException, asyncio.TimeoutError):
+            raise NewsUnavailable("language_mismatch", timed_out=True) from None
         except (NewsUnavailable, httpx.HTTPError, AttributeError, KeyError, IndexError, TypeError, ValueError):
             raise NewsUnavailable("language_mismatch") from None
         if _answer_shape(answer) != _answer_shape(draft) or has_wrong_language(_prose_fields(answer), language):

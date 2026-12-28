@@ -10,6 +10,7 @@ from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
 from .language_store import LanguageStore
+from .analytics_copy import ANALYTICS_PRIVACY
 from .locales import COPY, LANGUAGE_NAMES, ROADMAP_GROUPS, ROADMAP_SECTIONS, SECTION_LABELS, language_from_telegram
 from .welcome_photo import WelcomePhoto
 
@@ -94,6 +95,8 @@ def help_text(language: str) -> str:
         f"/start — {copy.start_description}",
         f"/help — {copy.help_description}",
         f"/settings — {copy.settings_description}",
+        "",
+        ANALYTICS_PRIVACY[language],
     ))
 
 

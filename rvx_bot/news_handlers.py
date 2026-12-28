@@ -4,9 +4,11 @@ import time
 from dataclasses import dataclass, field
 
 from telegram import Document, LinkPreviewOptions, Message, PhotoSize, Update
+from telegram.constants import ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from .analytics_store import ANALYTICS_STORE, record_event
 from .bookmark_handlers import save_keyboard
 from .handlers import user_language
 from .locales import NEWS_COPY, NewsCopy
@@ -57,6 +59,15 @@ async def acknowledge_old_news_button(update: Update, context: ContextTypes.DEFA
         await query.answer(copy.automatic)
 
 
+async def _news_event(bot_data: dict, message: Message, kind: str) -> None:
+    store = bot_data.get(ANALYTICS_STORE)
+    user = message.from_user
+    if store is None or user is None or user.is_bot or message.chat.type != ChatType.PRIVATE or message.chat.id != user.id:
+        return
+    ref = f"album:{message.media_group_id}" if message.media_group_id else f"message:{message.message_id}"
+    await record_event(store, user.id, kind, ref)
+
+
 async def receive_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     user_data = context.user_data
@@ -69,13 +80,16 @@ async def receive_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     language = await user_language(update.effective_user, context)
     copy = NEWS_COPY[language]
+    await _news_event(context.bot_data, message, "analysis")
     explainer = context.bot_data.get("news_explainer")
     if explainer is None:
         await message.reply_text(copy.unavailable)
+        await _news_event(context.bot_data, message, "analysis_error")
         return
     pending_total = context.bot_data.get("news_pending", 0)
     if inbox.pending >= MAX_PENDING_PER_USER or pending_total >= MAX_PENDING_TOTAL:
         await message.reply_text(copy.busy)
+        await _news_event(context.bot_data, message, "analysis_error")
         return
 
     messages = [message]
@@ -105,7 +119,9 @@ async def process_news(
                 await asyncio.sleep(ALBUM_WINDOW_SECONDS)
                 inbox.albums.pop(album_id, None)
                 inbox.recent_albums[album_id] = time.monotonic() + ALBUM_DEDUP_SECONDS
-            await explain_news(messages, language, copy, explainer)
+            outcome = await explain_news(messages, language, copy, explainer)
+            if outcome is not None:
+                await _news_event(bot_data, first, outcome)
     finally:
         if album_id:
             inbox.albums.pop(album_id, None)
@@ -115,7 +131,7 @@ async def process_news(
 
 async def explain_news(
     messages: list[Message], language: str, copy: NewsCopy, explainer: GeminiNewsExplainer
-) -> None:
+) -> str | None:
     message = messages[0]
     inputs = [split_message_links(item) for item in messages]
     text = "\n\n".join(dict.fromkeys(part for part, _ in inputs if part))
@@ -157,7 +173,7 @@ async def explain_news(
         if calculation:
             response.append(calculation)
         await message.reply_text("\n\n".join(response))
-        return
+        return "analysis_timeout" if error.timed_out else "analysis_error"
     unavailable = links.unreachable + len(links.urls) - len(result.sources)
     if unavailable:
         notes.append(copy.links_unavailable.format(count=unavailable))
@@ -196,6 +212,7 @@ async def explain_news(
         reply_markup=save_keyboard(language),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
+    return "analysis_ok"
 
 
 def market_line(label: str, impact: MarketImpact, copy: NewsCopy) -> str:
