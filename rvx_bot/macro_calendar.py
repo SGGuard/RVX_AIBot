@@ -17,6 +17,8 @@ CACHE_TTL = timedelta(hours=12)
 FAILURE_TTL = timedelta(minutes=10)
 REQUEST_TIMEOUT = 5
 SOURCES = ("BLS", "BEA", "FOMC")
+DateRange = tuple[date, date]
+Issue = str | int
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,41 @@ class SourceData:
     updated_at: datetime | None = None
     partial: bool = False
     stale: bool = False
+    coverage: tuple[DateRange, ...] = ()
+    issue: Issue | None = None
+
+
+@dataclass(frozen=True)
+class SourceRead:
+    events: list[Release]
+    coverage: list[DateRange]
+    issue: Issue | None = None
+
+
+def _reason(error: Exception) -> Issue:
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code
+    if isinstance(error, (httpx.TimeoutException, asyncio.TimeoutError)):
+        return "timeout"
+    return "network" if isinstance(error, httpx.RequestError) else "format"
+
+
+def _combine_ranges(ranges: list[DateRange], start: date, end: date) -> tuple[DateRange, ...]:
+    combined: list[DateRange] = []
+    for first, last in sorted(ranges):
+        first, last = max(start, first), min(end, last)
+        if first > last:
+            continue
+        if combined and first <= combined[-1][1] + timedelta(days=1):
+            prior, through = combined[-1]
+            combined[-1] = (prior, max(through, last))
+        else:
+            combined.append((first, last))
+    return tuple(combined)
+
+
+def _year_ranges(years) -> list[DateRange]:
+    return [(date(year, 1, 1), date(year, 12, 31)) for year in years]
 
 
 def _now() -> datetime:
@@ -82,12 +119,12 @@ class MacroCalendar:
 
     async def _refresh(self, name, read, today: date) -> None:
         try:
-            events, partial = await read(today, horizon(today))
+            result = await read(today, horizon(today))
         except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError) as error:
-            status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+            status = _reason(error)
             logger.warning("Economic calendar source=%s unavailable (%s)", name, status)
             old = self._data.get(name, SourceData())
-            self._data[name] = replace(old, stale=old.updated_at is not None)
+            self._data[name] = replace(old, stale=old.updated_at is not None, issue=status)
             delay = FAILURE_TTL
             if status == 429:
                 retry_after = error.response.headers.get("Retry-After", "")
@@ -101,8 +138,13 @@ class MacroCalendar:
                     except (TypeError, ValueError, OverflowError):
                         pass
         else:
-            events = [event for event in events if today <= event.day <= horizon(today)]
-            self._data[name] = SourceData(_deduplicate(events), _now(), partial=partial)
+            end = horizon(today)
+            events = [event for event in result.events if today <= event.day <= end]
+            coverage = _combine_ranges(result.coverage, today, end)
+            partial = coverage != ((today, end),) or result.issue is not None
+            self._data[name] = SourceData(
+                _deduplicate(events), _now(), partial=partial, coverage=coverage, issue=result.issue,
+            )
             delay = CACHE_TTL
         self._until[name] = _now() + delay
 
@@ -111,79 +153,84 @@ class MacroCalendar:
         response.raise_for_status()
         return response.text
 
-    async def _bls(self, today: date, end: date) -> tuple[list[Release], bool]:
+    async def _bls(self, today: date, end: date) -> SourceRead:
+        primary_error = None
         try:
             primary, coverage = await asyncio.to_thread(parse_bls_ics, await self._get(BLS_ICS))
-        except httpx.HTTPStatusError as error:
-            if error.response.status_code == 429:
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError) as error:
+            if _reason(error) == 429:
                 raise
-            primary, coverage = [], None
-        except (httpx.HTTPError, asyncio.TimeoutError, ValueError):
+            primary_error = error
             primary, coverage = [], None
 
         events = [event for event in primary if today <= event.day <= end]
         by_date = {(event.kind, event.day): event for event in events}
-        gaps = set()
-        any_html = False
+        ranges = [(today, coverage)] if coverage is not None and today <= coverage else []
+        html_error = None
         for year, index in _months(today, end):
             month = index + 1
             first = date(year, month, 1)
             following = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
-            has_gap = coverage is None or coverage < min(end, following - timedelta(days=1))
+            last = following - timedelta(days=1)
+            has_gap = coverage is None or coverage < min(end, last)
             needs_period = any(event.day.year == year and event.day.month == month and event.period is None for event in events)
             if not has_gap and not needs_period:
                 continue
             try:
                 html = await self._get(BLS_MONTH.format(year=year, month=month))
                 supplemental = await asyncio.to_thread(parse_bls_month, html, year, month)
-            except httpx.HTTPStatusError as error:
-                if error.response.status_code == 429 and not any_html and coverage is None:
-                    raise
-                if has_gap:
-                    gaps.add(first)
-                if error.response.status_code == 429:
+            except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError) as error:
+                html_error = error
+                if _reason(error) == 429:
                     break
-            except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError):
-                if has_gap:
-                    gaps.add(first)
             else:
-                any_html = True
+                ranges.append((first, last))
                 for event in supplemental:
                     key = (event.kind, event.day)
                     if key in by_date:
                         by_date[key] = replace(by_date[key], period=by_date[key].period or event.period)
                     elif coverage is None or event.day > coverage:
                         by_date[key] = event
-        if coverage is None and not any_html:
-            raise ValueError("No usable BLS calendar")
-        return list(by_date.values()), bool(gaps or any(event.period is None for event in by_date.values()))
+        if not ranges:
+            raise html_error or primary_error or ValueError("No usable BLS calendar")
+        current = [event for event in by_date.values() if today <= event.day <= end]
+        issue = _reason(html_error) if html_error is not None else None
+        return SourceRead(current, ranges, issue or ("period" if any(event.period is None for event in current) else None))
 
-    async def _bea(self, today: date, end: date) -> tuple[list[Release], bool]:
-        years, links = await asyncio.to_thread(parse_bea, await self._get(BEA_SCHEDULE), BEA_SCHEDULE)
+    async def _bea(self, today: date, end: date) -> SourceRead:
+        years, links, handoff = await asyncio.to_thread(parse_bea, await self._get(BEA_SCHEDULE), BEA_SCHEDULE)
         wanted = set(range(today.year, end.year + 1))
+        page_error = None
         for year in sorted(wanted - years.keys()):
             link = links.get(year)
             if link is None or link == BEA_SCHEDULE:
                 continue
             try:
-                found, _ = await asyncio.to_thread(parse_bea, await self._get(link), link)
-            except httpx.HTTPStatusError as error:
-                if not wanted.intersection(years):
-                    raise
-                if error.response.status_code == 429:
+                found, _, _ = await asyncio.to_thread(parse_bea, await self._get(link), link)
+            except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError) as error:
+                page_error = error
+                if _reason(error) == 429:
                     break
-            except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError):
-                continue
             else:
                 if year in found:
                     years[year] = found[year]
-        if not wanted.intersection(years):
-            raise ValueError("No BEA schedule for requested years")
-        return [event for year in sorted(wanted) for event in years.get(year, [])], bool(wanted - years.keys())
+                else:
+                    page_error = ValueError("BEA schedule year does not match the link")
 
-    async def _fed(self, today: date, end: date) -> tuple[list[Release], bool]:
+        if not wanted.intersection(years):
+            raise page_error or ValueError("No BEA schedule for requested years")
+        ranges = _year_ranges(wanted.intersection(years))
+        if handoff == today.year + 1 and handoff in years and today.year not in years:
+            # The primary page explicitly points all upcoming releases to the verified next-year table.
+            ranges.append((today, date(today.year, 12, 31)))
+        events = [event for year in sorted(wanted) for event in years.get(year, [])]
+        return SourceRead(events, ranges, _reason(page_error) if page_error is not None else None)
+
+    async def _fed(self, today: date, end: date) -> SourceRead:
         events, years = await asyncio.to_thread(parse_fed, await self._get(FED_CALENDAR))
         wanted = set(range(today.year, end.year + 1))
         if not wanted.intersection(years.union(event.day.year for event in events)):
             raise ValueError("No FOMC calendar for requested years")
-        return events, bool(wanted - years)
+        ranges = _year_ranges(wanted.intersection(years))
+        ranges.extend((event.day, event.day) for event in events if event.day.year not in years)
+        return SourceRead(events, ranges)

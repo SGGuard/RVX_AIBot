@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from html import escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -6,56 +7,112 @@ from telegram.ext import ContextTypes
 
 from .handlers import end_calculator, private_menu_message, render_menu, user_language
 from .locales import COPY
-from .macro_calendar import SOURCES, SourceData, upcoming
-from .macro_copy import CALENDAR_COPY, EVENT_COPY, CalendarCopy
-from .macro_sources import KYIV, Release
+from .macro_calendar import SOURCES, Issue, SourceData, upcoming
+from .macro_copy import CALENDAR_COPY, DATE_MONTHS, EVENT_COPY, PERIOD_MONTHS, SOURCE_ISSUES, CalendarCopy
+from .macro_sources import BEA_SCHEDULE, FED_CALENDAR, KYIV, Release
 from .market_handlers import market_callback
 from .stock_handlers import stocks_callback
 
 
-CALENDAR_PATTERN = r"^macro:(?:overview|gainers|losers|stocks):(?:(?:7|30):[0-9]{1,2}|back)$"
+CALENDAR_PATTERN = r"^macro:(?:overview|gainers|losers|stocks):(?:(?:info:)?(?:7|30):[0-9]{1,2}|open|back)$"
 PAGE_SIZE = 2
 CALENDAR_VIEW = "macro_view"
+SOURCE_URLS = {"BLS": "https://www.bls.gov/schedule/", "BEA": BEA_SCHEDULE, "FOMC": FED_CALENDAR}
 
 
-def _format_time(at: datetime) -> str:
-    utc = at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
-    kyiv = at.astimezone(KYIV).strftime("%Y-%m-%d %H:%M")
-    return f"{utc} UTC · {kyiv} Europe/Kyiv"
+@dataclass
+class CalendarView:
+    origin: str
+    message_id: int
+    opened_at: datetime
+    data: dict[str, SourceData] | None = None
+
+
+def _date_label(day: date, language: str) -> str:
+    month = DATE_MONTHS[language][day.month - 1]
+    return f"{month} {day.day}, {day.year}" if language == "en" else f"{day.day} {month} {day.year}"
+
+
+def _event_day(event: Release) -> tuple[date, bool]:
+    if event.at is None:
+        return event.day, False
+    return event.at.astimezone(KYIV).date(), True
 
 
 def _event_card(event: Release, language: str, copy: CalendarCopy) -> str:
     title, explanation = EVENT_COPY[language][event.kind]
-    published = _format_time(event.at) if event.at is not None else (
-        f"{event.day.isoformat()} (America/New_York) · {copy.unknown_time}"
-    )
+    if event.at is None:
+        published = f"{copy.unknown_time} · {copy.new_york}"
+    else:
+        utc = event.at.astimezone(timezone.utc)
+        kyiv = event.at.astimezone(KYIV)
+        utc_day = f" ({_date_label(utc.date(), language)})" if utc.date() != kyiv.date() else ""
+        published = f"{kyiv:%H:%M} {copy.kyiv} · {utc:%H:%M} UTC{utc_day}"
     period = event.period
     if event.meeting_start is not None:
-        details = f"{copy.meeting} · {event.meeting_start.isoformat()} → {event.day.isoformat()}"
+        details = f"{copy.meeting}: {_date_label(event.meeting_start, language)} → {_date_label(event.day, language)}"
     elif period is None:
-        details = f"{copy.period} · {copy.unknown_period}"
+        details = f"{copy.period}: {copy.unknown_period}"
     else:
         if period.quarter is not None:
             label = copy.quarter.format(quarter=period.quarter, year=period.year)
             if period.annual:
                 label += " " + copy.full_year.format(year=period.year)
+        elif period.month is not None:
+            label = f"{PERIOD_MONTHS[language][period.month - 1]} {period.year}"
         else:
-            label = f"{period.month:02d}/{period.year}" if period.month else str(period.year)
-        details = f"{copy.period} · {label}"
+            label = str(period.year)
+        details = f"{copy.period}: {label}"
     return "\n".join((
-        f"<b>{escape(title)}</b>", published, details, escape(explanation),
-        f'<a href="{escape(event.url)}">{copy.source}</a>',
+        published, f"<b>{escape(title)}</b>", details, f'<a href="{escape(event.url)}">{copy.source}</a>',
+        escape(explanation),
     ))
 
 
-def _source_status(name: str, data: SourceData, copy: CalendarCopy) -> str:
+def _source_issue(issue: Issue, language: str) -> str:
+    reasons = SOURCE_ISSUES[language]
+    if isinstance(issue, str):
+        return reasons[issue]
+    key = {403: "blocked", 429: "limit"}.get(issue, "server" if issue >= 500 else None)
+    return f"{reasons[key]} (HTTP {issue})" if key else f"HTTP {issue}"
+
+
+def _source_card(name: str, data: SourceData, language: str) -> str:
+    copy = CALENDAR_COPY[language]
+    flags = []
     if data.updated_at is None:
-        return f"{name} · {copy.unavailable}"
-    stamp = data.updated_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    flags = [copy.stale] if data.stale else []
+        flags.append(copy.unavailable)
+        updated = "—"
+    else:
+        last = data.updated_at.astimezone(timezone.utc)
+        updated = f"{_date_label(last.date(), language)} · {last:%H:%M} UTC"
+    if data.stale:
+        flags.append(copy.stale)
     if data.partial:
         flags.append(copy.partial)
-    return " · ".join((name, *flags, f"{copy.updated} {stamp}"))
+    ranges = ", ".join(
+        _date_label(start, language) if start == end else f"{_date_label(start, language)} — {_date_label(end, language)}"
+        for start, end in data.coverage
+    )
+    lines = [
+        f"<b>{name}</b>" + (" · " + ", ".join(flags) if flags else ""),
+        f"{copy.updated}: {updated}",
+        f"{copy.coverage}: {ranges or '—'}",
+    ]
+    if (issue := data.issue or ("gap" if data.partial else None)) is not None:
+        lines.append(f"{copy.error}: {_source_issue(issue, language)}")
+    lines.append(f'<a href="{SOURCE_URLS[name]}">{copy.source}</a>')
+    return "\n".join(lines)
+
+
+def _sources(view: CalendarView, days: int, page: int, language: str):
+    copy = CALENDAR_COPY[language]
+    data = view.data or {}
+    text = "\n\n".join((f"<b>{copy.sources}</b>", *(
+        _source_card(name, data.get(name, SourceData()), language) for name in SOURCES
+    )))
+    back = InlineKeyboardButton(COPY[language].back_button, callback_data=f"macro:{view.origin}:{days}:{page}")
+    return text, InlineKeyboardMarkup([[back]])
 
 
 def _keyboard(origin: str, days: int, page: int, pages: int, language: str) -> InlineKeyboardMarkup:
@@ -72,24 +129,38 @@ def _keyboard(origin: str, days: int, page: int, pages: int, language: str) -> I
         if page + 1 < pages:
             arrows.append(InlineKeyboardButton("›", callback_data=f"{base}:{days}:{page + 1}"))
         rows.append(arrows)
+    rows.append([InlineKeyboardButton(copy.sources, callback_data=f"{base}:info:{days}:{page}")])
     rows.append([InlineKeyboardButton(COPY[language].back_button, callback_data=f"{base}:back")])
     return InlineKeyboardMarkup(rows)
 
 
-def _screen(data: dict[str, SourceData], origin: str, days: int, page: int, language: str):
+def _screen(view: CalendarView, days: int, page: int, language: str):
     copy = CALENDAR_COPY[language]
-    events = upcoming([event for source in data.values() for event in source.releases], datetime.now(timezone.utc), days)
+    data = view.data or {}
+    events = upcoming([event for source in data.values() for event in source.releases], view.opened_at, days)
     pages = max(1, (len(events) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages - 1)
     period = copy.seven if days == 7 else copy.thirty
     pagination = f" · {page + 1}/{pages}" if pages > 1 else ""
     title = f"<b>{copy.title} · {period}{pagination}</b>"
-    statuses = "\n".join(_source_status(name, data.get(name, SourceData()), copy) for name in SOURCES)
+    limited = [name for name in SOURCES if (source := data.get(name, SourceData())).updated_at is None or source.stale or source.partial]
+    blocks = [title]
+    if limited:
+        blocks.append(f"{copy.warning} — {', '.join(limited)}")
     selected = events[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
-    cards = [_event_card(event, language, copy) for event in selected]
+    last_day = None
+    for event in selected:
+        day = _event_day(event)
+        card = _event_card(event, language, copy)
+        if day != last_day:
+            card = f"<b>📅 {_date_label(day[0], language)}</b>\n\n{card}"
+            last_day = day
+        blocks.append(card)
+    if not selected:
+        blocks.append(copy.empty)
     if any(event.kind == "fomc" for event in selected):
-        cards.append(copy.tentative)
-    return "\n\n".join((title, statuses, *(cards or [copy.empty]))), _keyboard(origin, days, page, pages, language)
+        blocks.append(copy.tentative)
+    return "\n\n".join(blocks), _keyboard(view.origin, days, page, pages, language)
 
 
 async def economic_calendar_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -102,41 +173,53 @@ async def economic_calendar_callback(update: Update, context: ContextTypes.DEFAU
         await query.answer()
         return
 
-    _, origin, action, *page_number = query.data.split(":")
+    _, origin, action, *values = query.data.split(":")
     if action == "back":
         user_data.pop(CALENDAR_VIEW, None)
         if origin == "stocks":
             await stocks_callback(update, context, selection="menu:stocks")
         else:
-            await market_callback(update, context, selection=f"market:{origin}")
+            await market_callback(update, context, selection=f"market:{origin}", cache_only=True)
         return
 
     await query.answer()
     end_calculator(context)
     language = await user_language(query.from_user, context)
-    days, page = int(action), int(page_number[0])
-    marker = object()
-    user_data[CALENDAR_VIEW] = marker
-    calendar = context.bot_data.get("macro_calendar")
-
-    async def draw(data, *, force: bool = False):
-        text, keyboard = _screen(data, origin, days, page, language)
-        await render_menu(query, message, text, keyboard, force=force)
-
-    if calendar is None:
-        await draw({})
-    elif (data := calendar.cached()) is not None:
-        await draw(data)
+    if action == "open":
+        days, page = 7, 0
+    elif action == "info":
+        days, page = map(int, values)
     else:
-        copy = CALENDAR_COPY[language]
-        await render_menu(
-            query, message, f"<b>{copy.title}</b>\n\n{copy.loading}", _keyboard(origin, days, page, 1, language),
-        )
+        days, page = int(action), int(values[0])
+    renderer = _sources if action == "info" else _screen
+    view = user_data.get(CALENDAR_VIEW)
+    same_view = view is not None and view.origin == origin and view.message_id == message.message_id
+    if action != "open" and same_view:
+        if view.data is not None:
+            text, keyboard = renderer(view, days, page, language)
+            await render_menu(query, message, text, keyboard)
+        return
 
-        async def draw_when_ready():
-            data = await calendar.snapshot()
-            if user_data.get(CALENDAR_VIEW) is marker:
-                await draw(data, force=True)
+    view = CalendarView(origin, message.message_id, datetime.now(timezone.utc))
+    user_data[CALENDAR_VIEW] = view
+    calendar = context.bot_data.get("macro_calendar")
+    view.data = calendar.cached() if calendar is not None else {}
+    if view.data is None and action != "open":
+        view.data = {}  # A pre-restart pagination button cannot start a refresh.
+    if view.data is not None:
+        text, keyboard = renderer(view, days, page, language)
+        await render_menu(query, message, text, keyboard)
+        return
 
-        # Return the update slot before the external fetch so commands in this chat can run.
-        context.application.create_task(draw_when_ready(), update=update)
+    copy = CALENDAR_COPY[language]
+    back = InlineKeyboardButton(COPY[language].back_button, callback_data=f"macro:{origin}:back")
+    await render_menu(query, message, f"<b>{copy.title}</b>\n\n{copy.loading}", InlineKeyboardMarkup([[back]]))
+
+    async def draw_when_ready():
+        view.data = await calendar.snapshot()
+        if user_data.get(CALENDAR_VIEW) is view:
+            text, keyboard = renderer(view, days, page, language)
+            await render_menu(query, message, text, keyboard, force=True)
+
+    # Keep this message's data and time window stable while navigating.
+    context.application.create_task(draw_when_ready(), update=update)
