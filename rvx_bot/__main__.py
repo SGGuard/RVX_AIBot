@@ -24,6 +24,8 @@ from .language_store import LanguageStore
 from .lesson_handlers import LESSON_PATTERN, lessons_callback
 from .lesson_store import LessonStore
 from .locales import COPY, DEFAULT_LANGUAGE
+from .macro_calendar import MacroCalendar
+from .macro_handlers import CALENDAR_PATTERN, economic_calendar_callback
 from .market import MarketData
 from .market_handlers import MARKET_PATTERN, market_callback
 from .news import GeminiNewsExplainer
@@ -85,6 +87,8 @@ def build_application(settings: Settings) -> Application:
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
+        calendar_client = httpx.AsyncClient(headers={"User-Agent": "RVX_AIBot/1.0 (public release calendar)"})
+        application.bot_data["macro_calendar"] = MacroCalendar(calendar_client)
         if settings.sec_user_agent:
             sec_client = httpx.AsyncClient(headers={"User-Agent": settings.sec_user_agent, "Accept": "application/json"})
             application.bot_data["sec_reports"] = SecReports(sec_client)
@@ -111,6 +115,9 @@ def build_application(settings: Settings) -> Application:
 
     async def close(application: Application) -> None:
         await stop_alerts(application)
+        calendar = application.bot_data.pop("macro_calendar", None)
+        if calendar is not None:
+            await calendar.client.aclose()
         sec_reports = application.bot_data.pop("sec_reports", None)
         if sec_reports is not None:
             await sec_reports.client.aclose()
@@ -169,6 +176,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(discard_journal_confirmation), group=-1)
     application.add_handler(CallbackQueryHandler(journal_callback, pattern=JOURNAL_PATTERN))
     application.add_handler(CallbackQueryHandler(stocks_callback, pattern=STOCK_PATTERN))
+    application.add_handler(CallbackQueryHandler(economic_calendar_callback, pattern=CALENDAR_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(

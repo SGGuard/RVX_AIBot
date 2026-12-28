@@ -119,10 +119,10 @@ def private_menu_message(query: CallbackQuery) -> Message | None:
 
 
 async def render_menu(
-    query: CallbackQuery, message: Message, text: str, keyboard: InlineKeyboardMarkup
+    query: CallbackQuery, message: Message, text: str, keyboard: InlineKeyboardMarkup, *, force: bool = False,
 ) -> None:
     current = message.caption_html if message.photo else message.text_html
-    if current == text and message.reply_markup == keyboard:
+    if not force and current == text and message.reply_markup == keyboard:
         return
     edit = query.edit_message_caption if message.photo else query.edit_message_text
     try:
