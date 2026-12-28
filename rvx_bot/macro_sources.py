@@ -216,7 +216,7 @@ def _official_bea_link(base: str, href: str) -> str | None:
     return None
 
 
-def parse_bea(content: str, url: str) -> tuple[dict[int, list[Release]], dict[int, str]]:
+def parse_bea(content: str, url: str) -> tuple[dict[int, list[Release]], dict[int, str], int | None]:
     root = _Document(content).root
     years = {}
     schedules = {}
@@ -225,6 +225,17 @@ def parse_bea(content: str, url: str) -> tuple[dict[int, list[Release]], dict[in
         target = _official_bea_link(url, link.attrs.get("href", ""))
         if match and target and re.fullmatch(r"/news/schedule(?:/[a-z0-9-]+)?", urlsplit(target).path):
             schedules[int(match[1])] = target
+    handoff = None
+    for paragraph in root.find(tag="p"):
+        notice = re.fullmatch(r"See the (20\d{2}) schedule for upcoming releases\.", paragraph.text(), re.IGNORECASE)
+        if notice:
+            year = int(notice[1])
+            if any(
+                link.text().casefold() == f"{year} schedule"
+                and _official_bea_link(url, link.attrs.get("href", "")) == schedules.get(year)
+                for link in paragraph.find(tag="a")
+            ) and year in schedules:
+                handoff = year
     for table in root.find(tag="table", element_id="release-schedule-table"):
         year_labels = [match[1] for heading in table.find(tag="th") if (match := re.fullmatch(r"Year (20\d{2})", heading.text()))]
         if len(year_labels) != 1:
@@ -250,9 +261,11 @@ def parse_bea(content: str, url: str) -> tuple[dict[int, list[Release]], dict[in
             link = next((target for node in row.find(tag="a")
                          if (target := _official_bea_link(url, node.attrs.get("href", "")))), url)
             releases.append(Release(kind, day, _time_on(day, day_cell.text()), link, _period(label)))
+        if not releases:
+            del years[year]
     if not years and not schedules:
         raise ValueError("No BEA release schedule")
-    return years, schedules
+    return years, schedules, handoff
 
 
 def parse_fed(content: str) -> tuple[list[Release], set[int]]:

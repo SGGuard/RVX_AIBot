@@ -113,7 +113,7 @@ def _render_snapshot(snapshot: MarketSnapshot, screen: str, copy: MarketCopy, la
 
 
 async def market_callback(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, *, selection: str | None = None,
+    update: Update, context: ContextTypes.DEFAULT_TYPE, *, selection: str | None = None, cache_only: bool = False,
 ) -> None:
     query = update.callback_query
     if query is None:
@@ -133,7 +133,7 @@ async def market_callback(
     market = context.bot_data.get("market_data")
     if market is None:
         snapshot = MarketSnapshot()
-    elif cached_only:
+    elif cached_only or cache_only:
         snapshot = market.cached_snapshot()
     else:
         snapshot = await market.snapshot()
@@ -147,7 +147,7 @@ async def market_callback(
         ],
         [InlineKeyboardButton(f"⭐ {SECTION_LABELS[language]['watchlist']}", callback_data="watch:s:0")],
         [InlineKeyboardButton(f"🔔 {SECTION_LABELS[language]['alerts']}", callback_data="alerts:list")],
-        [InlineKeyboardButton(CALENDAR_COPY[language].title, callback_data=f"macro:{screen}:7:0")],
+        [InlineKeyboardButton(CALENDAR_COPY[language].title, callback_data=f"macro:{screen}:open")],
         [InlineKeyboardButton(copy.refresh, callback_data=f"market:refresh:{screen}"), *back_row(language)],
     ])
     await render_menu(query, message, text, keyboard)

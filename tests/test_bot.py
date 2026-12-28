@@ -1641,7 +1641,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 Release("cpi", first.date(), first, BLS_ICS, Period(2027, month=1)),
                 Release("ppi", second.date(), second, BLS_ICS, Period(2027, month=1)),
             ), now, stale=True),
-            "BEA": SourceData(),
+            "BEA": SourceData(issue=503),
             "FOMC": SourceData((Release(
                 "fomc", (first + timedelta(days=1)).date(), None, FED_CALENDAR, meeting_start=first.date(),
             ),), now),
@@ -1657,9 +1657,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 await self.callback(app, "language:" + language, user_id=user, chat_id=user, from_photo=True)
                 parent = "menu:stocks" if origin == "stocks" else "market:" + origin
                 await self.callback(app, parent, user_id=user, chat_id=user, from_photo=True)
+                calendar.cached.return_value = data
                 for action, expected in (
-                    (f"macro:{origin}:7:0", copy.seven),
+                    (f"macro:{origin}:open", copy.seven),
                     (f"macro:{origin}:30:0", "1/2"),
+                    (f"macro:{origin}:30:1", "2/2"),
+                    (f"macro:{origin}:info:30:1", copy.sources),
                     (f"macro:{origin}:30:1", "2/2"),
                     (f"macro:{origin}:back", section),
                 ):
@@ -1668,15 +1671,22 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(expected, caption)
                     self.assertEqual(request.replies[-1]["message_id"], 10)
                     self.assertEqual(request.endpoints[-1], "editMessageCaption")
-                    if action.endswith(":7:0"):
-                        for phrase in (copy.title, copy.stale, copy.unavailable, copy.tentative,
-                                       copy.unknown_time, "UTC", "Europe/Kyiv", "01/2027", BLS_ICS, FED_CALENDAR):
+                    if action.endswith(":open"):
+                        calendar.cached.return_value = None  # Simulate the shared cache expiring after opening.
+                        for phrase in (copy.title, copy.warning, "BLS, BEA", copy.tentative, copy.unknown_time,
+                                       "UTC", copy.kyiv, BLS_ICS, FED_CALENDAR):
                             self.assertIn(phrase, caption)
                         self.assertNotIn("PPI", caption)
+                    elif ":info:" in action:
+                        self.assertIn(copy.updated, caption)
+                        self.assertIn(copy.error, caption)
+                        self.assertIn("HTTP 503", caption)
+                        self.assertIn(copy.stale, caption)
                     elif action.endswith(":30:1"):
                         self.assertIn("PPI", caption)
                         self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
         self.assertNotIn("sendMessage", request.endpoints)
+        self.assertEqual(calendar.cached.call_count, 3)
         calendar.snapshot.assert_not_awaited()
 
     async def test_loading_economic_calendar_does_not_hold_start_or_help_and_back_wins(self):
@@ -1694,7 +1704,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         async with app:
             await app.start()
             try:
-                await self.callback(app, "macro:stocks:7:0", from_photo=True)
+                await self.callback(app, "macro:stocks:open", from_photo=True)
                 await asyncio.wait_for(started.wait(), timeout=1)
                 self.assertIn(CALENDAR_COPY["ru"].loading, request.replies[-1]["caption"])
                 await asyncio.wait_for(self.command(app, "/help"), timeout=1)

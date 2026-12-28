@@ -130,7 +130,7 @@ async def stocks_callback(
         text = f"<b>📈 {title}</b>\n\n{copy.intro}"
         buttons = [InlineKeyboardButton(ticker, callback_data=f"stocks:{ticker}") for ticker in COMPANIES]
         rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
-        rows.append([InlineKeyboardButton(CALENDAR_COPY[language].title, callback_data="macro:stocks:7:0")])
+        rows.append([InlineKeyboardButton(CALENDAR_COPY[language].title, callback_data="macro:stocks:open")])
         rows.append(back_row(language))
     else:
         company = COMPANIES.get(action.removeprefix("stocks:"))
