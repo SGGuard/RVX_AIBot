@@ -1,16 +1,19 @@
 import asyncio
 import logging
+import sqlite3
 from contextlib import suppress
 
 import httpx
 from telegram import BotCommand, Update
 from telegram.error import TelegramError
 from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters,
 )
 
 from .alert_handlers import ALERT_PATTERN, alert_callback
 from .alert_store import AlertStore
+from .analytics_handlers import STATS_PATTERN, observe_usage, stats_callback, stats_command
+from .analytics_store import ANALYTICS_STORE, AnalyticsStore, purge_old_events
 from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
 from .calculator_handlers import CALCULATOR_PATTERN, calculator_callback
@@ -89,9 +92,17 @@ def build_application(settings: Settings) -> Application:
     journal.initialize()
     macro_alerts = MacroAlertStore(settings.language_db)
     macro_alerts.initialize()
+    analytics = None
+    if settings.admin_user_id is not None:
+        try:
+            analytics = AnalyticsStore.open(settings.language_db)
+        except (sqlite3.Error, OSError, ValueError) as error:
+            logger.warning("Analytics startup unavailable (%s)", type(error).__name__)
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
+        if analytics is not None:
+            application.bot_data["analytics_purge_task"] = asyncio.create_task(purge_old_events(analytics))
         calendar_client = httpx.AsyncClient(headers={"User-Agent": "RVX_AIBot/1.0 (public release calendar)"})
         calendar = MacroCalendar(calendar_client)
         application.bot_data["macro_calendar"] = calendar
@@ -114,8 +125,8 @@ def build_application(settings: Settings) -> Application:
             )
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
 
-    async def stop_alerts(application: Application) -> None:
-        for key in ("macro_alert_monitor_task", "alert_monitor_task"):
+    async def stop_background_tasks(application: Application) -> None:
+        for key in ("macro_alert_monitor_task", "alert_monitor_task", "analytics_purge_task"):
             task = application.bot_data.pop(key, None)
             if task is not None:
                 task.cancel()
@@ -123,7 +134,7 @@ def build_application(settings: Settings) -> Application:
                     await task
 
     async def close(application: Application) -> None:
-        await stop_alerts(application)
+        await stop_background_tasks(application)
         calendar = application.bot_data.pop("macro_calendar", None)
         if calendar is not None:
             await calendar.client.aclose()
@@ -143,11 +154,17 @@ def build_application(settings: Settings) -> Application:
         .token(settings.telegram_token)
         .concurrent_updates(ChatUpdateProcessor())
         .post_init(initialize)
-        .post_stop(stop_alerts)
+        .post_stop(stop_background_tasks)
         .post_shutdown(close)
         .build()
     )
     application.bot_data["language_store"] = store
+    if settings.admin_user_id is not None:
+        application.bot_data["analytics_admin"] = settings.admin_user_id
+        application.bot_data["analytics_test_ids"] = settings.analytics_test_ids | {settings.admin_user_id}
+    if analytics is not None:
+        application.bot_data[ANALYTICS_STORE] = analytics
+        application.add_handler(TypeHandler(Update, observe_usage), group=1)
     application.bot_data["bookmark_store"] = bookmarks
     application.bot_data["lesson_store"] = lessons
     application.bot_data["practice_store"] = practice
@@ -162,6 +179,8 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("settings", settings_command, filters.ChatType.PRIVATE))
+    application.add_handler(CommandHandler("stats", stats_command))
+    application.add_handler(CallbackQueryHandler(stats_callback, pattern=STATS_PATTERN))
     if settings.welcome_preload_chat_id is not None:
         owner = settings.welcome_preload_chat_id
         application.add_handler(CommandHandler(

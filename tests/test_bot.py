@@ -116,6 +116,16 @@ class ConfigurationTests(unittest.TestCase):
             }, clear=True):
                 self.assertEqual(Settings.from_env().welcome_preload_chat_id, expected)
 
+    def test_stats_admin_requires_numeric_telegram_id_and_has_separate_test_ids(self):
+        for raw, expected in (("", None), ("@owner", None), ("-42", None), ("１２３", None), ("42", 42)):
+            with self.subTest(raw=raw), patch.dict(os.environ, {
+                "TELEGRAM_BOT_TOKEN": "offline", "RVX_ADMIN_USER_ID": raw,
+                "RVX_ANALYTICS_TEST_USER_IDS": "45, 46,@tester,-1",
+            }, clear=True):
+                settings = Settings.from_env()
+                self.assertEqual(settings.admin_user_id, expected)
+                self.assertEqual(settings.analytics_test_ids, frozenset({45, 46}))
+
     def test_missing_or_blank_token_fails(self):
         for env in ({}, {"TELEGRAM_BOT_TOKEN": "   "}):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
@@ -164,14 +174,14 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.db = Path(directory.name) / "languages.db"
 
-    def application(self, *, preload_chat_id=None, coingecko_api_key="", sec_user_agent=""):
+    def application(self, *, preload_chat_id=None, coingecko_api_key="", sec_user_agent="", admin_user_id=None):
         request = TelegramStub()
         polling_request = TelegramStub()
         builder = Application.builder().request(request).get_updates_request(polling_request)
         with patch.object(Application, "builder", return_value=builder):
             application = build_application(Settings(
                 "1:offline-placeholder", self.db, welcome_preload_chat_id=preload_chat_id,
-                coingecko_api_key=coingecko_api_key, sec_user_agent=sec_user_agent,
+                coingecko_api_key=coingecko_api_key, sec_user_agent=sec_user_agent, admin_user_id=admin_user_id,
             ))
         return application, request, polling_request
 
@@ -255,6 +265,106 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 "data": data,
             },
         }, application.bot))
+
+    async def test_private_stats_access_group_rejection_callback_and_close(self):
+        from rvx_bot.analytics_copy import STATS_COPY
+
+        disabled, unused, _ = self.application()
+        async with disabled:
+            await self.command(disabled, "/stats")
+        self.assertEqual(unused.replies[-1]["text"], STATS_COPY["ru"].denied)
+        self.assertNotIn("analytics_store", disabled.bot_data)
+        self.assertFalse(self.db.with_name(".analytics-hmac").exists())
+
+        app, request, _ = self.application(admin_user_id=42)
+        async with app:
+            await self.command(app, "/stats", user_id=41)
+            self.assertEqual(request.replies[-1]["text"], STATS_COPY["ru"].denied)
+            group = Update.de_json({"update_id": 90, "message": {
+                "message_id": 10, "date": 0, "chat": {"id": -100, "type": "group"},
+                "from": {"id": 42, "is_bot": False, "first_name": "Admin"}, "text": "/stats",
+                "entities": [{"type": "bot_command", "offset": 0, "length": 6}],
+            }}, app.bot)
+            count = len(request.replies)
+            await app.process_update(group)
+            self.assertEqual(len(request.replies), count)
+            await self.command(app, "/stats")
+            body = request.replies[-1]
+            self.assertTrue(body["protect_content"])
+            self.assertIn("Europe/Kyiv", body["text"])
+            self.assertIn("Начало сбора", body["text"])
+            count = len(request.replies)
+            await self.callback(app, "stats:period:7", chat_id=41, user_id=41)
+            await self.callback(app, "stats:period:7", chat_id=-100)
+            await self.callback(app, "stats:period:7", message_id=99)
+            self.assertEqual(len(request.replies), count)
+            await self.tap_lesson(app, request, "stats:period:7")
+            self.assertIn("7 дней", request.replies[-1]["text"])
+            await self.tap_lesson(app, request, "stats:refresh:7")
+            self.assertIn("7 дней", request.replies[-1]["text"])
+            await self.tap_lesson(app, request, "stats:close")
+            self.assertEqual(request.replies[-1]["text"], STATS_COPY["ru"].closed)
+            count = len(request.replies)
+            await self.callback(app, "stats:period:30")
+            self.assertEqual(len(request.replies), count)
+
+    async def test_analytics_counts_only_real_news_outcomes_and_redelivery(self):
+        app, request, _ = self.application(admin_user_id=42)
+        calls = []
+
+        def respond(query):
+            body = json.loads(query.content)
+            marker = body["contents"][0]["parts"][0]["text"]
+            calls.append(marker)
+            if marker.startswith("TIMEOUT"):
+                raise httpx.ReadTimeout("private provider details", request=query)
+            if marker.startswith("ERROR"):
+                return httpx.Response(401)
+            return gemini_response("Событие", "Объяснение", "Детали")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client, app:
+            app.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            await app.start()
+            try:
+                await self.command(app, "/start", user_id=42)
+                await self.command(app, "/start", user_id=51)
+                await self.command(app, "/start", user_id=51)
+                await self.callback(app, "menu:calculator", user_id=51, chat_id=51)
+                await self.callback(app, "menu:calculator", user_id=51, chat_id=51)
+                await self.message(app, "GOOD private customer text", user_id=51)
+                await self.message(app, "GOOD private customer text", user_id=51)
+                await self.message(app, "TIMEOUT private customer text", user_id=52)
+                await self.message(app, "ERROR private customer text", user_id=53)
+            finally:
+                await app.stop()
+            report = app.bot_data["analytics_store"].report(1, frozenset({42}))
+            self.assertEqual(report.real.active, 3)
+            self.assertEqual(report.tests.active, 1)
+            self.assertEqual(report.real.counts["start"], 1)
+            self.assertEqual(report.real.counts["calculator"], 1)
+            self.assertEqual(report.real.counts["analysis"], 3)
+            self.assertEqual(report.real.counts["analysis_ok"], 1)
+            self.assertEqual(report.real.counts["analysis_timeout"], 1)
+            self.assertEqual(report.real.counts["analysis_error"], 1)
+            await self.command(app, "/stats")
+            self.assertIn("успешные 1, ошибки 1, таймауты 1", request.replies[-1]["text"])
+            self.assertNotIn("private", request.replies[-1]["text"])
+        self.assertEqual(len(calls), 4)
+
+    async def test_analytics_initialization_failure_keeps_commands_working(self):
+        import sqlite3
+
+        with patch("rvx_bot.__main__.AnalyticsStore.open", side_effect=sqlite3.OperationalError("private")):
+            with self.assertLogs("rvx_bot", level="WARNING") as log:
+                app, request, _ = self.application(admin_user_id=42)
+        self.assertNotIn("private", " ".join(log.output))
+        async with app:
+            await self.command(app, "/start")
+            self.assertIn(COPY["ru"].welcome, request.replies[-1]["caption"])
+            await self.command(app, "/help")
+            self.assertIn("Содержимое сообщений не попадает в статистику.", request.replies[-1]["text"])
+            await self.command(app, "/stats")
+            self.assertIn("Не удалось получить статистику", request.replies[-1]["text"])
 
     async def test_commands_and_application_shutdown(self):
         application, request, polling_request = self.application()
