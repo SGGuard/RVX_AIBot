@@ -1689,6 +1689,49 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calendar.cached.call_count, 3)
         calendar.snapshot.assert_not_awaited()
 
+    async def test_macro_alert_preferences_are_opt_in_localized_and_return_to_calendar(self):
+        from rvx_bot.macro_alert_copy import MACRO_ALERT_COPY
+
+        app, request, _ = self.application()
+        calendar = Mock(cached=Mock(return_value={}), snapshot=AsyncMock())
+        app.bot_data["macro_calendar"] = calendar
+        async with app:
+            store = app.bot_data["macro_alert_store"]
+            for user_id, language in ((41, "ru"), (42, "uk"), (43, "en")):
+                copy = MACRO_ALERT_COPY[language]
+                app.bot_data["language_store"].set(user_id, language)
+                await self.callback(app, "macro:stocks:open", user_id=user_id, chat_id=user_id, from_photo=True)
+                await self.tap_lesson(app, request, "macro:stocks:30:0", user_id=user_id)
+                await self.tap_lesson(app, request, "macroalert:stocks:30:0:open", user_id=user_id)
+                panel = request.replies[-1]
+                self.assertIn(copy.button, panel["caption"])
+                self.assertIn(copy.empty, panel["caption"])
+                self.assertEqual(
+                    [row[0]["text"] for row in panel["reply_markup"]["inline_keyboard"][:7]],
+                    [f"⬜ {label}" for label in copy.categories],
+                )
+                await self.tap_lesson(app, request, "macroalert:stocks:30:0:on:cpi", user_id=user_id)
+                await self.callback(
+                    app, "macroalert:stocks:30:0:on:cpi", user_id=user_id, chat_id=user_id, from_photo=True,
+                )
+                await self.tap_lesson(app, request, "macroalert:stocks:30:0:on:fomc", user_id=user_id)
+                self.assertEqual(store.subscriptions(user_id), {"cpi", "fomc"})
+                self.assertIn(copy.categories[-1], request.replies[-1]["caption"])
+                await self.tap_lesson(app, request, "macroalert:stocks:30:0:off:cpi", user_id=user_id)
+                self.assertEqual(store.subscriptions(user_id), {"fomc"})
+                await self.tap_lesson(app, request, "macro:stocks:30:0", user_id=user_id)
+                self.assertEqual(request.endpoints[-1], "editMessageCaption")
+                self.assertEqual(request.replies[-1]["message_id"], 10)
+                await self.tap_lesson(app, request, "macroalert:stocks:30:0:open", user_id=user_id)
+                await self.tap_lesson(app, request, "macroalert:stocks:30:0:clear", user_id=user_id)
+                self.assertIn(copy.empty, request.replies[-1]["caption"])
+                self.assertFalse(store.subscriptions(user_id))
+            await self.callback(app, "macroalert:stocks:30:0:on:pce", user_id=41, chat_id=42, from_photo=True)
+            self.assertFalse(store.active_categories())
+        self.assertEqual(calendar.cached.call_count, 3)
+        calendar.snapshot.assert_not_awaited()
+        self.assertNotIn("sendMessage", request.endpoints)
+
     async def test_loading_economic_calendar_does_not_hold_start_or_help_and_back_wins(self):
         from rvx_bot.macro_copy import CALENDAR_COPY
 

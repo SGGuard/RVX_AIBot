@@ -24,6 +24,9 @@ from .language_store import LanguageStore
 from .lesson_handlers import LESSON_PATTERN, lessons_callback
 from .lesson_store import LessonStore
 from .locales import COPY, DEFAULT_LANGUAGE
+from .macro_alert_handlers import MACRO_ALERT_PATTERN, macro_alert_callback
+from .macro_alert_store import MacroAlertStore
+from .macro_alerts import MacroAlertMonitor
 from .macro_calendar import MacroCalendar
 from .macro_handlers import CALENDAR_PATTERN, economic_calendar_callback
 from .market import MarketData
@@ -84,11 +87,16 @@ def build_application(settings: Settings) -> Application:
     portfolio.initialize()
     journal = TradeJournalStore(settings.language_db)
     journal.initialize()
+    macro_alerts = MacroAlertStore(settings.language_db)
+    macro_alerts.initialize()
 
     async def initialize(application: Application) -> None:
         await register_commands(application)
         calendar_client = httpx.AsyncClient(headers={"User-Agent": "RVX_AIBot/1.0 (public release calendar)"})
-        application.bot_data["macro_calendar"] = MacroCalendar(calendar_client)
+        calendar = MacroCalendar(calendar_client)
+        application.bot_data["macro_calendar"] = calendar
+        macro_monitor = MacroAlertMonitor(macro_alerts, store, calendar, application.bot)
+        application.bot_data["macro_alert_monitor_task"] = asyncio.create_task(macro_monitor.run())
         if settings.sec_user_agent:
             sec_client = httpx.AsyncClient(headers={"User-Agent": settings.sec_user_agent, "Accept": "application/json"})
             application.bot_data["sec_reports"] = SecReports(sec_client)
@@ -107,11 +115,12 @@ def build_application(settings: Settings) -> Application:
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
 
     async def stop_alerts(application: Application) -> None:
-        task = application.bot_data.pop("alert_monitor_task", None)
-        if task is not None:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        for key in ("macro_alert_monitor_task", "alert_monitor_task"):
+            task = application.bot_data.pop(key, None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     async def close(application: Application) -> None:
         await stop_alerts(application)
@@ -146,6 +155,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["alert_store"] = alerts
     application.bot_data["portfolio_store"] = portfolio
     application.bot_data["trade_journal_store"] = journal
+    application.bot_data["macro_alert_store"] = macro_alerts
     application.bot_data["welcome_photo"] = WelcomePhoto(
         WELCOME_IMAGE, settings.language_db.with_suffix(".welcome-photo.json"),
     )
@@ -177,6 +187,7 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CallbackQueryHandler(journal_callback, pattern=JOURNAL_PATTERN))
     application.add_handler(CallbackQueryHandler(stocks_callback, pattern=STOCK_PATTERN))
     application.add_handler(CallbackQueryHandler(economic_calendar_callback, pattern=CALENDAR_PATTERN))
+    application.add_handler(CallbackQueryHandler(macro_alert_callback, pattern=MACRO_ALERT_PATTERN))
     application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:[a-z_]+$"))
     application.add_handler(CallbackQueryHandler(acknowledge_old_news_button, pattern=r"^news:open$"))
     application.add_handler(MessageHandler(
