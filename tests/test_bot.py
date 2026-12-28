@@ -2820,7 +2820,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("tools", body)
             payload = {**news_payload(happened, matters, unknown), "kind": kind}
             if text.startswith("Exchange hack"):
-                payload["asset"] = {"relation": "direct", "mechanism": "По данным трекера, взлом затронул кошельки биржи."}
+                payload["asset"] = {
+                    "relation": "direct", "basis": "observed_financial_effect",
+                    "mechanism": "По оценке трекера, возможный убыток биржи составляет $8 млн.",
+                }
             return structured_response(payload)
 
         app, request, _ = self.application()
@@ -2899,6 +2902,121 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("получения призов", reply)
                     self.assertIn("7 дней, иначе приз аннулируется", reply)
                     self.assertIn("Денежные призы выплатят в течение 7 дней", reply)
+
+    async def test_article_details_and_negative_funding_use_one_generation_each(self):
+        article = (
+            "Индекс альтсезона снизился с 65 до 35 после максимума 72. "
+            "Окно расчёта составляет 90 дней. Порог составляет 75% альткоинов, обогнавших BTC. "
+            "Превосходство в сравнении с BTC не гарантирует роста портфеля в долларах. "
+            "Показатель сравнивает относительную динамику, поэтому обе стороны могут потерять в цене. "
+            "Автор оценивает изменение доли альткоинов, показавших более высокий результат, и отдельно обсуждает риск."
+        )
+        analysis = {
+            **news_payload("Индекс альтсезона снизился с 65 до 35.",
+                           "Опережение BTC не гарантирует роста портфеля в долларах.",
+                           "Будущая доходность неизвестна."),
+            "kind": "analysis",
+            "key_facts": "Максимум 72.\nОкно расчёта 90 дней, порог 75%.\nИндекс альтсезона снизился с 65 до 35.",
+        }
+        cases = [
+            ("Альтсезон закончился?\n\n" + article, "ru", analysis,
+             ("65 до 35", "Максимум 72", "90 дней", "75%", "не гарантирует роста"), True),
+            ("Обзор альтсезона\n\n" + article, "ru", analysis,
+             ("65 до 35", "Максимум 72", "90 дней", "75%", "не гарантирует роста"), False),
+            (
+                "RollerCoin Epic Taste Test: all conditions, 4.5 billion GH/s, 36% bonus; no total cost reported.",
+                "uk", {
+                    **news_payload("RollerCoin оголосив Epic Taste Test.",
+                                   "Нагорода лише за виконання всіх умов.",
+                                   "Вартість проходження невідома."),
+                    "kind": "announcement", "key_facts": "4,5 млрд GH/s (4,5 EH/s) і бонус 36%.",
+                }, ("Epic Taste Test", "4,5 млрд GH/s (4,5 EH/s)", "36%", "всіх умов", "Вартість проходження невідома"), False,
+            ),
+            (
+                "Claude/Proteo-R2: quality improved after data were restored; two models were trained on modified data.",
+                "en", {
+                    **news_payload("The researchers reported better quality after restoring the data.",
+                                   "They trained two models on modified data.",
+                                   "Their explanation for why the data were removed remains a hypothesis."),
+                    "kind": "analysis",
+                }, ("better quality after restoring", "two models on modified data", "remains a hypothesis"), False,
+            ),
+            (
+                "Binance × DOROFEEVA: форму заповнити за 7 днів, інакше приз анулюють. Грошова виплата за 7 днів.",
+                "ru", {
+                    **news_payload("Binance × DOROFEEVA объявили акцию.",
+                                   "Форму надо заполнить за 7 дней, иначе приз аннулируется.",
+                                   "Финансовые последствия для Binance неизвестны."),
+                    "kind": "announcement", "key_facts": "Денежные призы выплатят в течение 7 дней.",
+                    "asset": {"relation": "direct", "basis": "association_only", "mechanism": "Акция проходит на Binance."},
+                }, ("Binance × DOROFEEVA", "7 дней, иначе приз аннулируется", "в течение 7 дней"), False,
+            ),
+        ]
+        for language, question, answer in (
+            ("ru", "Кто платит при отрицательном funding?",
+             "Шорты платят лонгам. Знак ставки может отличаться от знака разницы спотовой и фьючерсной цен."),
+            ("uk", "Хто платить за від’ємного funding?",
+             "Шорти платять лонгам. Знак ставки може відрізнятися від знака різниці між цінами споту й ф’ючерсу."),
+            ("en", "Who pays when funding is negative?",
+             "Shorts pay longs. Funding can have a different sign from the spot–futures price difference."),
+        ):
+            cases.append((question, language, {"kind": "education", "answer": answer}, (answer,), False))
+        by_input = {case[0]: case for case in cases}
+        calls = []
+
+        def gemini(query):
+            body = json.loads(query.content)
+            text = body["contents"][0]["parts"][0]["text"]
+            calls.append(text)
+            _, language, payload, _, headline = by_input[text]
+            prompt = body["systemInstruction"]["parts"][0]["text"]
+            schema = body["generationConfig"]["responseJsonSchema"]["properties"]
+            self.assertIn({"ru": "Russian", "uk": "Ukrainian", "en": "English"}[language], prompt)
+            self.assertIn("assess the lead and body together", prompt)
+            self.assertIn("with or without a question in its headline", prompt)
+            self.assertEqual("substantial body" in prompt, headline)
+            self.assertEqual("question" in schema["kind"]["enum"], not headline)
+            self.assertEqual("education" in schema["kind"]["enum"], not headline)
+            for rule in ("key_facts", "short position holders pay long position holders",
+                         "does not establish the sign", "a hypothesis unless demonstrated", "association alone"):
+                self.assertIn(rule, prompt)
+            self.assertIn("basis", schema["asset"]["required"])
+            return structured_response(payload)
+
+        app, request, _ = self.application()
+        async with app, httpx.AsyncClient(transport=httpx.MockTransport(gemini)) as client:
+            explainer = GeminiNewsExplainer(client)
+            app.bot_data["news_explainer"] = explainer
+            await app.start()
+            try:
+                for user_id, (text, language, *_) in enumerate(cases, start=100):
+                    app.bot_data["language_store"].set(user_id, language)
+                    await self.message(app, text, user_id=user_id, locale="en")
+            finally:
+                await app.stop()
+
+        self.assertCountEqual(calls, by_input.keys())
+        self.assertEqual(len(explainer.budget.requests), len(cases))
+        by_user = {item["chat_id"]: item["text"] for item in request.replies}
+        self.assertEqual(by_user[100], by_user[101])
+        for user_id, (text, language, payload, expected, _) in enumerate(cases, start=100):
+            with self.subTest(text=text):
+                reply = by_user[user_id]
+                for fact in expected:
+                    self.assertIn(fact, reply)
+                copy = NEWS_COPY[language]
+                if payload["kind"] == "education":
+                    self.assertEqual(reply, payload["answer"])
+                else:
+                    self.assertTrue(reply.startswith(copy.material_headings[payload["kind"]]))
+                    self.assertIn(copy.headings[3], reply)
+                if text.startswith("Binance"):
+                    self.assertNotIn(copy.asset_label, reply)
+                    self.assertNotIn("Акция проходит на Binance.", reply)
+                    for label in copy.market_labels:
+                        self.assertIn(f"{label} — связь не установлена.", reply)
+                if user_id in (100, 101):
+                    self.assertEqual(reply.count("Индекс альтсезона снизился с 65 до 35."), 1)
 
     async def test_news_uses_saved_language_for_prompt_and_headings(self):
         cases = {
@@ -2996,7 +3114,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
     async def test_russian_paragraph_in_any_ukrainian_news_block_is_corrected(self):
         wrong = "Продажи автомобилей сократились. Экспорт увеличился"
         fixed = "Продажі автомобілів скоротилися. Експорт зріс."
-        for block in ("happened", "matters", "unknown", "asset", "crypto", "stocks", "answer"):
+        for block in ("happened", "matters", "unknown", "key_facts", "asset", "crypto", "stocks", "answer"):
             with self.subTest(block=block):
                 calls = []
 
@@ -3008,6 +3126,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     fields = news_payload("Попит змінився.", "Відомі нові дані.", "Деталі невідомі.")
                     if block in {"asset", "crypto", "stocks"}:
                         fields[block] = {"relation": "indirect", "mechanism": paragraph}
+                        if block == "asset":
+                            fields[block]["basis"] = "documented_financial_exposure"
                     else:
                         fields[block] = paragraph
                     return structured_response(fields)
