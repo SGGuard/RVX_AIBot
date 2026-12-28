@@ -54,32 +54,32 @@ def back_row(language: str) -> list[InlineKeyboardButton]:
 
 def main_keyboard(language: str) -> InlineKeyboardMarkup:
     copy = COPY[language]
+    labels = SECTION_LABELS[language]
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton(f"🔖 {SECTION_LABELS[language]['bookmarks']}", callback_data="menu:bookmarks"),
+            InlineKeyboardButton(f"📊 {labels['market']}", callback_data="menu:market"),
+            InlineKeyboardButton(f"📈 {labels['stocks']}", callback_data="menu:stocks"),
+        ],
+        [
+            InlineKeyboardButton(f"💼 {labels['portfolio']}", callback_data="menu:portfolio"),
+            InlineKeyboardButton(f"📓 {labels['journal']}", callback_data="menu:journal"),
+        ],
+        [
+            InlineKeyboardButton(f"🧮 {labels['calculator']}", callback_data="menu:calculator"),
+            InlineKeyboardButton(f"🔖 {labels['bookmarks']}", callback_data="menu:bookmarks"),
+        ],
+        [
+            InlineKeyboardButton(f"📚 {labels['lessons']}", callback_data="menu:lessons"),
+            InlineKeyboardButton(f"🎯 {labels['quests']}", callback_data="menu:quests"),
+        ],
+        [
+            InlineKeyboardButton(f"📚 {labels['resources']}", callback_data="menu:resources"),
+            InlineKeyboardButton(copy.guide_button, callback_data="menu:guide"),
+        ],
+        [
+            InlineKeyboardButton(f"👤 {labels['profile']}", callback_data="menu:profile"),
             InlineKeyboardButton(copy.settings_button, callback_data="language:open"),
         ],
-        [
-            InlineKeyboardButton(copy.guide_button, callback_data="menu:guide"),
-            InlineKeyboardButton(copy.roadmap_button, callback_data="menu:roadmap"),
-        ],
-        [
-            InlineKeyboardButton(f"🧮 {SECTION_LABELS[language]['calculator']}", callback_data="menu:calculator"),
-            InlineKeyboardButton(f"📚 {SECTION_LABELS[language]['lessons']}", callback_data="menu:lessons"),
-        ],
-        [
-            InlineKeyboardButton(f"👤 {SECTION_LABELS[language]['profile']}", callback_data="menu:profile"),
-            InlineKeyboardButton(f"🎯 {SECTION_LABELS[language]['quests']}", callback_data="menu:quests"),
-        ],
-        [
-            InlineKeyboardButton(f"📚 {SECTION_LABELS[language]['resources']}", callback_data="menu:resources"),
-            InlineKeyboardButton(f"📊 {SECTION_LABELS[language]['market']}", callback_data="menu:market"),
-        ],
-        [
-            InlineKeyboardButton(f"💼 {SECTION_LABELS[language]['portfolio']}", callback_data="menu:portfolio"),
-            InlineKeyboardButton(f"📓 {SECTION_LABELS[language]['journal']}", callback_data="menu:journal"),
-        ],
-        [InlineKeyboardButton(f"📈 {SECTION_LABELS[language]['stocks']}", callback_data="menu:stocks")],
     ])
 
 
@@ -324,17 +324,21 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         end_calculator(context)
         await render_menu(query, message, welcome(language), main_keyboard(language))
         return
+    copy = COPY[language]
+    rows = [back_row(language)]
     if section == "help":
         text = escape(help_text(language))
     elif section == "guide":
-        copy = COPY[language]
         text = f"<b>{escape(copy.guide_button)}</b>\n\n{escape(copy.guide)}"
-    elif section == "roadmap" or section in ROADMAP_SECTIONS:
+        rows.insert(0, [InlineKeyboardButton(copy.roadmap_button, callback_data="menu:guide_roadmap")])
+    elif section in {"roadmap", "guide_roadmap"} or section in ROADMAP_SECTIONS:
         text = roadmap_text(language)
+        if section == "guide_roadmap":
+            rows = [[InlineKeyboardButton(copy.back_button, callback_data="menu:guide")]]
     else:
         return
     end_calculator(context)
-    await render_menu(query, message, text, InlineKeyboardMarkup([back_row(language)]))
+    await render_menu(query, message, text, InlineKeyboardMarkup(rows))
 
 
 def end_calculator(context: ContextTypes.DEFAULT_TYPE) -> None:

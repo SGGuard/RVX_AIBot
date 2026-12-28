@@ -278,11 +278,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.replies[0]["parse_mode"], "HTML")
         self.assertTrue(request.photos[0].startswith(b"\x89PNG\r\n\x1a\n"))
         keyboard = request.replies[0]["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2, 1])
-        self.assertEqual(keyboard[0][1], {
+        self.assertEqual([len(row) for row in keyboard], [2] * 6)
+        self.assertEqual(keyboard[-1][1], {
             "text": COPY["ru"].settings_button, "callback_data": "language:open",
         })
-        self.assertEqual(keyboard[0][0]["callback_data"], "menu:bookmarks")
+        self.assertEqual(keyboard[0][0]["callback_data"], "menu:market")
         self.assertIn("/settings", request.replies[1]["text"])
         self.assertCountEqual(request.command_languages, ["ru", "uk", None])
         self.assertTrue(request.closed)
@@ -363,7 +363,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                         await self.command(application, "/start")
                         self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
                         self.assertEqual(
-                            request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
+                            request.replies[-1]["reply_markup"]["inline_keyboard"][-1][1]["callback_data"],
                             "language:open",
                         )
                     await self.command(application, "/help")
@@ -610,9 +610,18 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_menu_and_optional_onboarding_are_localized_and_use_one_photo(self):
         button_labels = {
-            "ru": ["🔖 Закладки", "⚙️ Настройки", "📖 Как пользоваться", "🚧 В разработке", "🧮 Калькулятор", "📚 Уроки", "👤 Профиль", "🎯 Задания", "📚 Ресурсы", "📊 Рынок", "💼 Портфель", "📓 Дневник сделок", "📈 Фондовый рынок"],
-            "uk": ["🔖 Закладки", "⚙️ Налаштування", "📖 Як користуватися", "🚧 У розробці", "🧮 Калькулятор", "📚 Уроки", "👤 Профіль", "🎯 Завдання", "📚 Ресурси", "📊 Ринок", "💼 Портфель", "📓 Щоденник угод", "📈 Фондовий ринок"],
-            "en": ["🔖 Bookmarks", "⚙️ Settings", "📖 How to use RVX", "🚧 In development", "🧮 Calculator", "📚 Lessons", "👤 Profile", "🎯 Exercises", "📚 Resources", "📊 Market", "💼 Portfolio", "📓 Trade journal", "📈 Stock market"],
+            "ru": [
+                "📊 Крипторынок", "📈 Фондовый рынок", "💼 Портфель", "📓 Дневник сделок", "🧮 Калькулятор", "🔖 Закладки",
+                "📚 Уроки", "🎯 Задания", "📚 Ресурсы", "📖 Как пользоваться", "👤 Профиль", "⚙️ Настройки",
+            ],
+            "uk": [
+                "📊 Крипторинок", "📈 Фондовий ринок", "💼 Портфель", "📓 Щоденник угод", "🧮 Калькулятор", "🔖 Закладки",
+                "📚 Уроки", "🎯 Завдання", "📚 Ресурси", "📖 Як користуватися", "👤 Профіль", "⚙️ Налаштування",
+            ],
+            "en": [
+                "📊 Crypto market", "📈 Stock market", "💼 Portfolio", "📓 Trade journal", "🧮 Calculator", "🔖 Bookmarks",
+                "📚 Lessons", "🎯 Exercises", "📚 Resources", "📖 How to use RVX", "👤 Profile", "⚙️ Settings",
+            ],
         }
         market_guide = {
             "ru": ("в списке наблюдения", "ценового уведомления", "Цены обновляются с задержкой", "уведомления могут прийти позже"),
@@ -635,46 +644,55 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     welcome_card = request.replies[-1]
                     self.assertIn(COPY[language].welcome, welcome_card["caption"])
                     keyboard = welcome_card["reply_markup"]["inline_keyboard"]
-                    self.assertEqual([len(row) for row in keyboard], [2, 2, 2, 2, 2, 2, 1])
+                    self.assertEqual([len(row) for row in keyboard], [2] * 6)
                     self.assertEqual([button["text"] for row in keyboard for button in row], button_labels[language])
                     self.assertEqual(
                         [button["callback_data"] for row in keyboard for button in row],
-                        ["menu:bookmarks", "language:open", "menu:guide", "menu:roadmap", "menu:calculator", "menu:lessons", "menu:profile", "menu:quests", "menu:resources", "menu:market", "menu:portfolio", "menu:journal", "menu:stocks"],
+                        [
+                            "menu:market", "menu:stocks", "menu:portfolio", "menu:journal",
+                            "menu:calculator", "menu:bookmarks", "menu:lessons", "menu:quests",
+                            "menu:resources", "menu:guide", "menu:profile", "language:open",
+                        ],
                     )
-                    for section in ("guide", "roadmap", "guide"):
-                        await self.callback(
-                            application, f"menu:{section}", user_id=user_id, chat_id=user_id,
-                            from_photo=True, locale=language,
-                        )
-                        response = request.replies[-1]
-                        caption = response["caption"]
+
+                    async def tap(action):
+                        await self.tap_lesson(application, request, action, user_id=user_id, locale=language)
                         self.assertEqual(request.endpoints[-1], "editMessageCaption")
-                        self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
-                        if section == "guide":
-                            self.assertIn(COPY[language].guide, caption)
-                            self.assertIn(link_limits[language], caption)
-                            for section in ("bookmarks", "lessons", "glossary", "quests", "profile", "calculator", "resources", "market", "portfolio", "journal", "stocks"):
-                                self.assertIn(SECTION_LABELS[language][section], caption)
-                            for detail in market_guide[language]:
-                                self.assertIn(detail, caption)
-                        else:
-                            self.assertIn(COPY[language].roadmap_intro, caption)
-                            self.assertNotIn(SECTION_LABELS[language]["calculator"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["lessons"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["profile"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["quests"], caption)
-                            self.assertNotIn(SECTION_LABELS[language]["resources"], caption)
-                            for name, group in zip(COPY[language].roadmap_groups, ROADMAP_GROUPS):
-                                labels = ", ".join(SECTION_LABELS[language][item] for item in group)
-                                self.assertIn(f"<b>{name}</b>\n{labels}", caption)
-                        self.assertEqual(response["reply_markup"]["inline_keyboard"], [[{
-                            "text": COPY[language].back_button, "callback_data": "menu:back",
-                        }]])
-                        await self.callback(
-                            application, "menu:back", user_id=user_id, chat_id=user_id, from_photo=True, locale=language,
-                        )
-                        self.assertEqual(request.replies[-1]["caption"], welcome_card["caption"])
-                        self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"], keyboard)
+                        self.assertEqual(request.replies[-1]["message_id"], 10)
+                        self.assertLessEqual(len(request.replies[-1]["caption"].encode("utf-16-le")) // 2, 1024)
+
+                    await tap("menu:guide")
+                    guide = request.replies[-1]
+                    caption = guide["caption"]
+                    copy = COPY[language]
+                    self.assertIn(copy.guide, caption)
+                    self.assertIn(link_limits[language], caption)
+                    for section in ("bookmarks", "lessons", "glossary", "quests", "profile", "calculator", "resources",
+                                    "market", "portfolio", "journal", "stocks"):
+                        self.assertIn(SECTION_LABELS[language][section], caption)
+                    for detail in market_guide[language]:
+                        self.assertIn(detail, caption)
+                    self.assertEqual(guide["reply_markup"]["inline_keyboard"], [
+                        [{"text": copy.roadmap_button, "callback_data": "menu:guide_roadmap"}],
+                        [{"text": copy.back_button, "callback_data": "menu:back"}],
+                    ])
+
+                    await tap("menu:guide_roadmap")
+                    roadmap = request.replies[-1]
+                    self.assertIn(copy.roadmap_intro, roadmap["caption"])
+                    for section in ("calculator", "lessons", "profile", "quests", "resources"):
+                        self.assertNotIn(SECTION_LABELS[language][section], roadmap["caption"])
+                    for name, group in zip(copy.roadmap_groups, ROADMAP_GROUPS):
+                        labels = ", ".join(SECTION_LABELS[language][item] for item in group)
+                        self.assertIn(f"<b>{name}</b>\n{labels}", roadmap["caption"])
+                    self.assertEqual(roadmap["reply_markup"]["inline_keyboard"], [
+                        [{"text": copy.back_button, "callback_data": "menu:guide"}],
+                    ])
+                    await tap("menu:guide")
+                    self.assertEqual(request.replies[-1]["caption"], guide["caption"])
+                    await tap("menu:back")
+                    self.assertEqual(request.replies[-1]["caption"], welcome_card["caption"])
+                    self.assertEqual(request.replies[-1]["reply_markup"]["inline_keyboard"], keyboard)
                     for action, expected in (
                         ("language:open", COPY[language].language_prompt),
                         ("menu:bookmarks", BOOKMARK_COPY[language].empty),
@@ -695,6 +713,11 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         application, request, _ = self.application()
         async with application:
             await self.callback(application, "menu:guide")
+            self.assertIn(COPY["ru"].guide, request.replies[-1]["text"])
+            await self.tap_lesson(application, request, "menu:guide_roadmap")
+            self.assertIn(COPY["ru"].roadmap_intro, request.replies[-1]["text"])
+            self.assertEqual(request.endpoints[-1], "editMessageText")
+            await self.tap_lesson(application, request, "menu:guide")
             self.assertIn(COPY["ru"].guide, request.replies[-1]["text"])
             await self.callback(application, "menu:back")
             self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
@@ -1222,9 +1245,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(task.done())
                 self.assertEqual(len(http_requests), 0)
                 for index, (language, labels) in enumerate({
-                    "ru": ("Рынок · Обзор", "Топ роста 24ч", "Топ падения 24ч", "Топ-100 по капитализации", "$20,25", "Цена —"),
-                    "uk": ("Ринок · Огляд", "Топ зростання 24г", "Топ падіння 24г", "Топ-100 за капіталізацією", "$20,25", "Ціна —"),
-                    "en": ("Market · Overview", "Top gainers 24h", "Top losers 24h", "Top 100 by market cap", "$20.25", "Price —"),
+                    "ru": ("Крипторынок · Обзор", "Топ роста 24ч", "Топ падения 24ч", "Топ-100 по капитализации", "$20,25", "Цена —"),
+                    "uk": ("Крипторинок · Огляд", "Топ зростання 24г", "Топ падіння 24г", "Топ-100 за капіталізацією", "$20,25", "Ціна —"),
+                    "en": ("Crypto market · Overview", "Top gainers 24h", "Top losers 24h", "Top 100 by market cap", "$20.25", "Price —"),
                 }.items()):
                     with self.subTest(language=language):
                         user_id = 42 + index
@@ -2407,7 +2430,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
             self.assertEqual(request.endpoints[-1], "editMessageText")
             self.assertEqual(
-                request.replies[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
+                request.replies[-1]["reply_markup"]["inline_keyboard"][-1][1]["callback_data"],
                 "language:open",
             )
 

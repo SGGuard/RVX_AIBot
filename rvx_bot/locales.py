@@ -48,7 +48,7 @@ COPY = {
             "👤 Профиль — смотри прогресс и число закладок.\n"
             "🧮 Калькулятор — изменение цены, спотовый PnL и средняя цена.\n"
             "📚 Ресурсы — открой проверенные сайты для справки и обучения.\n"
-            "📊 Рынок — смотри котировки и лидеров за 24 часа. Сохраняй монеты в списке наблюдения "
+            "📊 Крипторынок — смотри котировки и лидеров за 24 часа. Сохраняй монеты в списке наблюдения "
             "и задавай порог для ценового уведомления. Цены обновляются с задержкой. Бот проверяет пороги примерно раз в 10 минут, уведомления могут прийти позже.\n\n"
             "💼 Портфель — учитывай свои позиции, вложения и PnL.\n"
             "📓 Дневник сделок — записывай закрытые спотовые сделки.\n\n"
@@ -83,7 +83,7 @@ COPY = {
             "👤 Профіль — переглядай прогрес і кількість закладок.\n"
             "🧮 Калькулятор — зміна ціни, спотовий PnL і середня ціна.\n"
             "📚 Ресурси — відкрий перевірені сайти для довідки й навчання.\n"
-            "📊 Ринок — переглядай котирування й лідерів за 24 години. Додавай монети до списку спостереження "
+            "📊 Крипторинок — переглядай котирування й лідерів за 24 години. Додавай монети до списку спостереження "
             "та задавай поріг для цінового сповіщення. Ціни оновлюються із затримкою. Бот перевіряє пороги приблизно раз на 10 хвилин, сповіщення можуть надійти пізніше.\n\n"
             "💼 Портфель — обліковуй свої позиції, вкладення та PnL.\n"
             "📓 Щоденник угод — записуй закриті спотові угоди.\n\n"
@@ -118,7 +118,7 @@ COPY = {
             "👤 Profile — see your progress and bookmark count.\n"
             "🧮 Calculator — work out price changes, spot trade results, or average purchase prices.\n"
             "📚 Resources — open reference and learning sites.\n"
-            "📊 Market — see quotes and 24-hour movers. Save coins to your watchlist and set a threshold for a price alert. "
+            "📊 Crypto market — see quotes and 24-hour movers. Save coins to your watchlist and set a threshold for a price alert. "
             "Quotes may lag. The bot checks thresholds about every 10 minutes, and alerts may arrive later.\n\n"
             "💼 Portfolio — track your positions, cost, and PnL.\n"
             "📓 Trade journal — record closed spot trades.\n\n"
@@ -143,7 +143,7 @@ SECTION_LABELS = {
         "lessons": "Уроки", "glossary": "Словарь", "courses": "Курсы",
         "profile": "Профиль", "quests": "Задания",
         "stats": "Статистика", "leaderboard": "Рейтинг",
-        "market": "Рынок", "stocks": "Фондовый рынок", "portfolio": "Портфель", "journal": "Дневник сделок", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
+        "market": "Крипторынок", "stocks": "Фондовый рынок", "portfolio": "Портфель", "journal": "Дневник сделок", "alerts": "Уведомления", "watchlist": "Список наблюдения", "resources": "Ресурсы", "bookmarks": "Закладки",
         "calculator": "Калькулятор", "airdrops": "Аирдропы",
         "activities": "Активности", "history": "История",
     },
@@ -151,7 +151,7 @@ SECTION_LABELS = {
         "lessons": "Уроки", "glossary": "Словник", "courses": "Курси",
         "profile": "Профіль", "quests": "Завдання",
         "stats": "Статистика", "leaderboard": "Рейтинг",
-        "market": "Ринок", "stocks": "Фондовий ринок", "portfolio": "Портфель", "journal": "Щоденник угод", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
+        "market": "Крипторинок", "stocks": "Фондовий ринок", "portfolio": "Портфель", "journal": "Щоденник угод", "alerts": "Сповіщення", "watchlist": "Список спостереження", "resources": "Ресурси", "bookmarks": "Закладки",
         "calculator": "Калькулятор", "airdrops": "Аірдропи",
         "activities": "Активності", "history": "Історія",
     },
@@ -159,7 +159,7 @@ SECTION_LABELS = {
         "lessons": "Lessons", "glossary": "Glossary", "courses": "Courses",
         "profile": "Profile", "quests": "Exercises",
         "stats": "Stats", "leaderboard": "Leaderboard",
-        "market": "Market", "stocks": "Stock market", "portfolio": "Portfolio", "journal": "Trade journal", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",
+        "market": "Crypto market", "stocks": "Stock market", "portfolio": "Portfolio", "journal": "Trade journal", "alerts": "Alerts", "watchlist": "Watchlist", "resources": "Resources", "bookmarks": "Bookmarks",
         "calculator": "Calculator", "airdrops": "Airdrops",
         "activities": "Activities", "history": "History",
     },
