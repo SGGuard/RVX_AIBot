@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes
 
 from .handlers import end_calculator, private_menu_message, render_menu, user_language
 from .locales import COPY
+from .macro_alert_copy import MACRO_ALERT_COPY
 from .macro_calendar import SOURCES, Issue, SourceData, upcoming
 from .macro_copy import CALENDAR_COPY, DATE_MONTHS, EVENT_COPY, PERIOD_MONTHS, SOURCE_ISSUES, CalendarCopy
 from .macro_sources import BEA_SCHEDULE, FED_CALENDAR, KYIV, Release
@@ -129,7 +130,10 @@ def _keyboard(origin: str, days: int, page: int, pages: int, language: str) -> I
         if page + 1 < pages:
             arrows.append(InlineKeyboardButton("›", callback_data=f"{base}:{days}:{page + 1}"))
         rows.append(arrows)
-    rows.append([InlineKeyboardButton(copy.sources, callback_data=f"{base}:info:{days}:{page}")])
+    rows.append([
+        InlineKeyboardButton(copy.sources, callback_data=f"{base}:info:{days}:{page}"),
+        InlineKeyboardButton(MACRO_ALERT_COPY[language].button, callback_data=f"macroalert:{origin}:{days}:{page}:open"),
+    ])
     rows.append([InlineKeyboardButton(COPY[language].back_button, callback_data=f"{base}:back")])
     return InlineKeyboardMarkup(rows)
 

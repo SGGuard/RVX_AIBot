@@ -14,6 +14,7 @@ from .macro_sources import (
 
 logger = logging.getLogger("rvx_bot")
 CACHE_TTL = timedelta(hours=12)
+ALERT_VERIFY_TTL = timedelta(minutes=5)
 FAILURE_TTL = timedelta(minutes=10)
 REQUEST_TIMEOUT = 5
 SOURCES = ("BLS", "BEA", "FOMC")
@@ -106,16 +107,27 @@ class MacroCalendar:
             return self._data.copy()
         return None
 
-    async def snapshot(self) -> dict[str, SourceData]:
+    async def snapshot(
+        self, *, sources: set[str] | None = None, verify: set[str] | None = None,
+    ) -> dict[str, SourceData]:
         async with self._lock:
             now = _now()
             today = now.astimezone(EASTERN).date()
             readers = {"BLS": self._bls, "BEA": self._bea, "FOMC": self._fed}
+            selected = [name for name in SOURCES if sources is None or name in sources]
             await asyncio.gather(*(
-                self._refresh(name, readers[name], today) for name in SOURCES
+                self._refresh(name, readers[name], today) for name in selected
                 if name not in self._until or now >= self._until[name]
+                or (verify is not None and name in verify and self._needs_verification(name, now))
             ))
-            return self._data.copy()
+            return {name: self._data[name] for name in selected}
+
+    def _needs_verification(self, name: str, now: datetime) -> bool:
+        data = self._data[name]
+        return (
+            data.updated_at is not None and not data.stale and not data.partial
+            and now - data.updated_at >= ALERT_VERIFY_TTL
+        )
 
     async def _refresh(self, name, read, today: date) -> None:
         try:
