@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes
 
 from .handlers import back_row, end_calculator, private_menu_message, render_menu, user_language
 from .locales import COPY, SECTION_LABELS
+from .macro_copy import CALENDAR_COPY
 from .market_handlers import format_updated
 from .sec_edgar import CompanyReport
 from .sec_filings import COMPANIES, REPORT_FORMS, Company, Filing
@@ -109,7 +110,9 @@ def _card(company: Company, report: CompanyReport | None, language: str, *, conf
     return "\n\n".join(lines)
 
 
-async def stocks_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def stocks_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, *, selection: str | None = None,
+) -> None:
     query = update.callback_query
     if query is None:
         return
@@ -121,14 +124,16 @@ async def stocks_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     end_calculator(context)
     language = await user_language(query.from_user, context)
     copy = STOCK_COPY[language]
-    if query.data == "menu:stocks":
+    action = selection or query.data
+    if action == "menu:stocks":
         title = SECTION_LABELS[language]["stocks"]
         text = f"<b>📈 {title}</b>\n\n{copy.intro}"
         buttons = [InlineKeyboardButton(ticker, callback_data=f"stocks:{ticker}") for ticker in COMPANIES]
         rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
+        rows.append([InlineKeyboardButton(CALENDAR_COPY[language].title, callback_data="macro:stocks:7:0")])
         rows.append(back_row(language))
     else:
-        company = COMPANIES.get(query.data.removeprefix("stocks:"))
+        company = COMPANIES.get(action.removeprefix("stocks:"))
         if company is None:
             return
         service = context.bot_data.get("sec_reports")

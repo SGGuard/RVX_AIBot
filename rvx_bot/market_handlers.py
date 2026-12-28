@@ -8,6 +8,7 @@ from telegram.ext import ContextTypes
 
 from .handlers import back_row, end_calculator, private_menu_message, render_menu, user_language
 from .locales import SECTION_LABELS
+from .macro_copy import CALENDAR_COPY
 from .market import MarketCoin, MarketSnapshot, leaders
 
 
@@ -111,7 +112,9 @@ def _render_snapshot(snapshot: MarketSnapshot, screen: str, copy: MarketCopy, la
     return rows
 
 
-async def market_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def market_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, *, selection: str | None = None,
+) -> None:
     query = update.callback_query
     if query is None:
         return
@@ -123,8 +126,9 @@ async def market_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     end_calculator(context)
     language = await user_language(query.from_user, context)
     copy = MARKET_COPY[language]
-    cached_only = query.data == "market:cached_overview"
-    screen = "overview" if cached_only or query.data == "menu:market" else query.data.rsplit(":", 1)[-1]
+    action = selection or query.data
+    cached_only = action == "market:cached_overview"
+    screen = "overview" if cached_only or action == "menu:market" else action.rsplit(":", 1)[-1]
     labels = {"overview": copy.overview, "gainers": copy.gainers, "losers": copy.losers}
     market = context.bot_data.get("market_data")
     if market is None:
@@ -143,6 +147,7 @@ async def market_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         ],
         [InlineKeyboardButton(f"⭐ {SECTION_LABELS[language]['watchlist']}", callback_data="watch:s:0")],
         [InlineKeyboardButton(f"🔔 {SECTION_LABELS[language]['alerts']}", callback_data="alerts:list")],
+        [InlineKeyboardButton(CALENDAR_COPY[language].title, callback_data=f"macro:{screen}:7:0")],
         [InlineKeyboardButton(copy.refresh, callback_data=f"market:refresh:{screen}"), *back_row(language)],
     ])
     await render_menu(query, message, text, keyboard)

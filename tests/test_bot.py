@@ -1589,7 +1589,8 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                     await self.tap_lesson(app, request, "menu:stocks", user_id=user)
                     index = request.replies[-1]
                     self.assertIn(texts[0], index["caption"])
-                    buttons = [btn["text"] for row in index["reply_markup"]["inline_keyboard"][:-1] for btn in row]
+                    buttons = [btn["text"] for row in index["reply_markup"]["inline_keyboard"] for btn in row
+                               if btn["callback_data"].startswith("stocks:")]
                     self.assertEqual(buttons, ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"])
                     await self.tap_lesson(app, request, "stocks:AAPL", user_id=user)
                     card = request.replies[-1]["caption"]
@@ -1623,6 +1624,89 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             await self.tap_lesson(app, request, "menu:stocks")
             await self.tap_lesson(app, request, "menu:back")
             self.assertIn(COPY["ru"].welcome, request.replies[-1]["text"])
+
+    async def test_economic_calendar_both_origins_languages_and_pagination(self):
+        from datetime import datetime, timedelta, timezone
+
+        from rvx_bot.macro_calendar import SourceData
+        from rvx_bot.macro_copy import CALENDAR_COPY
+        from rvx_bot.macro_sources import BLS_ICS, EASTERN, FED_CALENDAR, Period, Release
+
+        app, request, _ = self.application()
+        now = datetime.now(timezone.utc)
+        first = (now + timedelta(days=1)).astimezone(EASTERN)
+        second = (now + timedelta(days=10)).astimezone(EASTERN)
+        data = {
+            "BLS": SourceData((
+                Release("cpi", first.date(), first, BLS_ICS, Period(2027, month=1)),
+                Release("ppi", second.date(), second, BLS_ICS, Period(2027, month=1)),
+            ), now, stale=True),
+            "BEA": SourceData(),
+            "FOMC": SourceData((Release(
+                "fomc", (first + timedelta(days=1)).date(), None, FED_CALENDAR, meeting_start=first.date(),
+            ),), now),
+        }
+        calendar = Mock(cached=Mock(return_value=data), snapshot=AsyncMock())
+        app.bot_data["macro_calendar"] = calendar
+        async with app:
+            for user, (language, origin, section) in enumerate((
+                ("ru", "gainers", "Крипторынок"), ("uk", "stocks", "Фондовий ринок"),
+                ("en", "overview", "Crypto market"),
+            ), 42):
+                copy = CALENDAR_COPY[language]
+                await self.callback(app, "language:" + language, user_id=user, chat_id=user, from_photo=True)
+                parent = "menu:stocks" if origin == "stocks" else "market:" + origin
+                await self.callback(app, parent, user_id=user, chat_id=user, from_photo=True)
+                for action, expected in (
+                    (f"macro:{origin}:7:0", copy.seven),
+                    (f"macro:{origin}:30:0", "1/2"),
+                    (f"macro:{origin}:30:1", "2/2"),
+                    (f"macro:{origin}:back", section),
+                ):
+                    await self.tap_lesson(app, request, action, user_id=user)
+                    caption = request.replies[-1]["caption"]
+                    self.assertIn(expected, caption)
+                    self.assertEqual(request.replies[-1]["message_id"], 10)
+                    self.assertEqual(request.endpoints[-1], "editMessageCaption")
+                    if action.endswith(":7:0"):
+                        for phrase in (copy.title, copy.stale, copy.unavailable, copy.tentative,
+                                       copy.unknown_time, "UTC", "Europe/Kyiv", "01/2027", BLS_ICS, FED_CALENDAR):
+                            self.assertIn(phrase, caption)
+                        self.assertNotIn("PPI", caption)
+                    elif action.endswith(":30:1"):
+                        self.assertIn("PPI", caption)
+                        self.assertLessEqual(len(caption.encode("utf-16-le")) // 2, 1024)
+        self.assertNotIn("sendMessage", request.endpoints)
+        calendar.snapshot.assert_not_awaited()
+
+    async def test_loading_economic_calendar_does_not_hold_start_or_help_and_back_wins(self):
+        from rvx_bot.macro_copy import CALENDAR_COPY
+
+        app, request, _ = self.application()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_snapshot():
+            started.set()
+            await release.wait()
+            return {}
+
+        app.bot_data["macro_calendar"] = Mock(cached=Mock(return_value=None), snapshot=slow_snapshot)
+        async with app:
+            await app.start()
+            try:
+                await self.callback(app, "macro:stocks:7:0", from_photo=True)
+                await asyncio.wait_for(started.wait(), timeout=1)
+                self.assertIn(CALENDAR_COPY["ru"].loading, request.replies[-1]["caption"])
+                await asyncio.wait_for(self.command(app, "/help"), timeout=1)
+                self.assertIn("/settings", request.replies[-1]["text"])
+                await asyncio.wait_for(self.command(app, "/start"), timeout=1)
+                self.assertIn(COPY["ru"].welcome, request.replies[-1]["caption"])
+                await self.callback(app, "macro:stocks:back", from_photo=True)
+                self.assertIn("Фондовый рынок", request.replies[-1]["caption"])
+            finally:
+                release.set()
+                await app.stop()
+        self.assertIn("Фондовый рынок", request.replies[-1]["caption"])
 
     async def test_market_without_configured_key_shows_unavailable_and_goes_back(self):
         application, request, _ = self.application()
