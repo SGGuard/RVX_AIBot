@@ -334,6 +334,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client, app:
             app.bot_data["news_explainer"] = GeminiNewsExplainer(client)
+            app.bot_data["analytics_writer"].start()
             await app.start()
             try:
                 await self.command(app, "/start", user_id=42)
@@ -347,6 +348,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 await self.message(app, "ERROR private customer text", user_id=53)
             finally:
                 await app.stop()
+                await app.post_stop(app)
             report = app.bot_data["analytics_store"].report(1, frozenset({42}))
             self.assertEqual(report.real.active, 3)
             self.assertEqual(report.tests.active, 1)

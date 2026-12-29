@@ -8,7 +8,7 @@ from telegram.constants import ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from .analytics_store import ANALYTICS_STORE, record_event
+from .analytics_writer import ANALYTICS_WRITER
 from .bookmark_handlers import save_keyboard
 from .handlers import user_language
 from .locales import NEWS_COPY, NewsCopy
@@ -59,13 +59,13 @@ async def acknowledge_old_news_button(update: Update, context: ContextTypes.DEFA
         await query.answer(copy.automatic)
 
 
-async def _news_event(bot_data: dict, message: Message, kind: str) -> None:
-    store = bot_data.get(ANALYTICS_STORE)
+def _news_event(bot_data: dict, message: Message, kind: str) -> None:
+    writer = bot_data.get(ANALYTICS_WRITER)
     user = message.from_user
-    if store is None or user is None or user.is_bot or message.chat.type != ChatType.PRIVATE or message.chat.id != user.id:
+    if writer is None or user is None or user.is_bot or message.chat.type != ChatType.PRIVATE or message.chat.id != user.id:
         return
     ref = f"album:{message.media_group_id}" if message.media_group_id else f"message:{message.message_id}"
-    await record_event(store, user.id, kind, ref)
+    writer.enqueue(user.id, kind, ref)
 
 
 async def receive_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -80,16 +80,16 @@ async def receive_news(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     language = await user_language(update.effective_user, context)
     copy = NEWS_COPY[language]
-    await _news_event(context.bot_data, message, "analysis")
+    _news_event(context.bot_data, message, "analysis")
     explainer = context.bot_data.get("news_explainer")
     if explainer is None:
         await message.reply_text(copy.unavailable)
-        await _news_event(context.bot_data, message, "analysis_error")
+        _news_event(context.bot_data, message, "analysis_error")
         return
     pending_total = context.bot_data.get("news_pending", 0)
     if inbox.pending >= MAX_PENDING_PER_USER or pending_total >= MAX_PENDING_TOTAL:
         await message.reply_text(copy.busy)
-        await _news_event(context.bot_data, message, "analysis_error")
+        _news_event(context.bot_data, message, "analysis_error")
         return
 
     messages = [message]
@@ -121,7 +121,7 @@ async def process_news(
                 inbox.recent_albums[album_id] = time.monotonic() + ALBUM_DEDUP_SECONDS
             outcome = await explain_news(messages, language, copy, explainer)
             if outcome is not None:
-                await _news_event(bot_data, first, outcome)
+                _news_event(bot_data, first, outcome)
     finally:
         if album_id:
             inbox.albums.pop(album_id, None)

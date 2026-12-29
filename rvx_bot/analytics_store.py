@@ -1,6 +1,4 @@
-import asyncio
 import hmac
-import logging
 import os
 import secrets
 import sqlite3
@@ -14,7 +12,6 @@ from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
 
-logger = logging.getLogger("rvx_bot")
 ANALYTICS_ZONE = ZoneInfo("Europe/Kyiv")
 # Leave time for the hourly sweep while keeping raw records below 90 days.
 RAW_RETENTION = timedelta(days=89, hours=23)
@@ -26,6 +23,15 @@ CORE_SECTIONS = (
 NEWS_OUTCOMES = frozenset({"analysis_ok", "analysis_error", "analysis_timeout"})
 EVENTS = frozenset((*CORE_SECTIONS, "start", "help", *NEWS_OUTCOMES))
 ANALYTICS_STORE = "analytics_store"
+
+
+@dataclass(frozen=True)
+class AnalyticsEvent:
+    token: bytes
+    subject: bytes
+    kind: str
+    observed_at: int
+    day: str
 
 
 @dataclass
@@ -123,7 +129,7 @@ class AnalyticsStore:
         with self._connect() as db, db:
             self._purge(db, _now())
 
-    def record(self, user_id: int, kind: str, ref: str, *, now: datetime | None = None) -> None:
+    def prepare(self, user_id: int, kind: str, ref: str, *, now: datetime | None = None) -> AnalyticsEvent:
         if type(user_id) is not int or user_id <= 0 or kind not in EVENTS:
             raise ValueError("Invalid analytics event")
         now = now or _now()
@@ -131,13 +137,19 @@ class AnalyticsStore:
         slot = "analysis_outcome" if kind in NEWS_OUTCOMES else kind
         token = self._mac(f"event:{user_id}:{slot}:{ref}")
         day = now.astimezone(ANALYTICS_ZONE).date().isoformat()
+        return AnalyticsEvent(token, subject, kind, int(now.timestamp()), day)
+
+    def record(self, user_id: int, kind: str, ref: str, *, now: datetime | None = None) -> None:
+        self.write(self.prepare(user_id, kind, ref, now=now))
+
+    def write(self, event: AnalyticsEvent) -> None:
         with self._connect() as db, db:
             inserted = db.execute("INSERT OR IGNORE INTO analytics_events VALUES (?, ?, ?, ?)",
-                                  (token, subject, kind, int(now.timestamp())))
+                                  (event.token, event.subject, event.kind, event.observed_at))
             if inserted.rowcount:
                 db.execute("""INSERT INTO analytics_cohorts VALUES (?, ?)
                     ON CONFLICT(subject) DO UPDATE SET first_day = min(first_day, excluded.first_day)
-                """, (subject, day))
+                """, (event.subject, event.day))
 
     def report(self, days: int, test_ids: frozenset[int], *, now: datetime | None = None) -> Report:
         if days not in {1, 7, 30}:
@@ -166,21 +178,3 @@ class AnalyticsStore:
                     usage.first_seen += int(first_seen >= first_day.isoformat())
         started = datetime.fromtimestamp(started_at, ANALYTICS_ZONE)
         return Report(started, since, local, real, tests)
-
-
-async def record_event(store: AnalyticsStore | None, user_id: int, kind: str, ref: str) -> None:
-    if store is None:
-        return
-    try:
-        await asyncio.to_thread(store.record, user_id, kind, ref)
-    except (sqlite3.Error, OSError, ValueError) as error:
-        logger.warning("Analytics write unavailable (%s)", type(error).__name__)
-
-
-async def purge_old_events(store: AnalyticsStore) -> None:
-    while True:
-        await asyncio.sleep(PURGE_INTERVAL)
-        try:
-            await asyncio.to_thread(store.purge)
-        except (sqlite3.Error, OSError, ValueError) as error:
-            logger.warning("Analytics retention unavailable (%s)", type(error).__name__)
