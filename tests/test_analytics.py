@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 import stat
+import threading
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from rvx_bot.analytics_handlers import _report_text
-from rvx_bot.analytics_store import ANALYTICS_ZONE, AnalyticsStore, record_event
+from rvx_bot.analytics_store import ANALYTICS_ZONE, AnalyticsStore
+from rvx_bot.analytics_writer import AnalyticsWriter
 from rvx_bot.language_store import LanguageStore
 
 
@@ -102,8 +104,108 @@ class AnalyticsTests(unittest.IsolatedAsyncioTestCase):
             AnalyticsStore.open(path)
         self.assertFalse(filename.exists())
 
+    def writer(self, **kwargs):
+        clock = patch("rvx_bot.analytics_store._now", return_value=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        writer = AnalyticsWriter(self.store, **kwargs)
+        writer.start()
+        self.addAsyncCleanup(writer.close)
+        return writer
+
     async def test_database_failure_is_contained_and_does_not_log_payload(self):
-        with patch.object(self.store, "record", side_effect=sqlite3.OperationalError("private marker")):
+        writer = self.writer()
+        with patch.object(self.store, "write", side_effect=sqlite3.OperationalError("private marker")):
             with self.assertLogs("rvx_bot", level="WARNING") as log:
-                await record_event(self.store, 12345, "start", "private marker")
-        self.assertEqual(log.output, ["WARNING:rvx_bot:Analytics write unavailable (OperationalError)"])
+                writer.enqueue(12345, "start", "private marker")
+                await writer.close()
+        self.assertEqual(writer.metrics(), {"write_failed": 1})
+        self.assertNotIn("12345", " ".join(log.output))
+        self.assertNotIn("private marker", " ".join(log.output))
+
+    async def test_writer_recovers_from_sqlite_busy_and_deduplicates(self):
+        writer = self.writer()
+
+        async def wait_for_retry():
+            while not writer.metrics().get("busy_retries"):
+                await asyncio.sleep(0.005)
+
+        with closing(sqlite3.connect(self.path)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            writer.enqueue(12345, "start", "one")
+            writer.enqueue(12345, "start", "one")
+            writer.enqueue(12345, "start", "two")
+            await asyncio.wait_for(wait_for_retry(), 2)
+            blocker.rollback()
+        await writer.close()
+        self.assertEqual(writer.metrics(), {"busy_retries": 1})
+        self.assertEqual(self.store.report(1, frozenset(), now=self.now).real.counts["start"], 2)
+
+    async def test_writer_reports_busy_exhaustion_and_processes_the_next_event(self):
+        writer = self.writer()
+        write = self.store.write
+
+        def first_event_busy(event):
+            if event.kind == "start":
+                raise sqlite3.OperationalError("database is locked")
+            write(event)
+
+        with patch.object(self.store, "write", side_effect=first_event_busy) as attempts:
+            with patch("rvx_bot.analytics_writer.BUSY_BACKOFF", (0, 0, 0)):
+                with self.assertLogs("rvx_bot", level="WARNING"):
+                    writer.enqueue(12345, "start", "one")
+                    writer.enqueue(12345, "analysis", "two")
+                    await writer.close()
+        self.assertEqual(attempts.call_count, 5)
+        self.assertEqual(writer.metrics(), {"busy_retries": 3, "busy_exhausted": 1})
+        self.assertEqual(self.store.report(1, frozenset(), now=self.now).real.counts["analysis"], 1)
+
+    async def test_writer_caps_queue_and_flushes_pending_events_on_close(self):
+        writer = self.writer(capacity=2)
+        write = self.store.write
+        entered = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def slow_write(event):
+            loop.call_soon_threadsafe(entered.set)
+            if not unblock.wait(2):
+                raise TimeoutError
+            write(event)
+
+        with patch.object(self.store, "write", side_effect=slow_write):
+            with self.assertLogs("rvx_bot", level="WARNING"):
+                try:
+                    writer.enqueue(12345, "start", "running")
+                    await asyncio.wait_for(entered.wait(), 1)
+                    for ref in ("queued-1", "queued-2", "overflow"):
+                        writer.enqueue(12345, "start", ref)
+                finally:
+                    unblock.set()
+                    await writer.close()
+        self.assertEqual(writer.metrics(), {"queue_full": 1})
+        self.assertEqual(self.store.report(1, frozenset(), now=self.now).real.counts["start"], 3)
+
+    async def test_writer_times_out_shutdown_and_reports_unconfirmed_events(self):
+        writer = self.writer(capacity=2)
+        entered = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def blocked_write(_event):
+            loop.call_soon_threadsafe(entered.set)
+            unblock.wait(2)
+
+        with patch.object(self.store, "write", side_effect=blocked_write) as attempts:
+            with self.assertLogs("rvx_bot", level="WARNING"):
+                try:
+                    writer.enqueue(12345, "start", "running")
+                    await asyncio.wait_for(entered.wait(), 1)
+                    writer.enqueue(12345, "start", "queued")
+                    await asyncio.wait_for(writer.close(timeout=0.02), 0.5)
+                    writer.enqueue(12345, "start", "closed")
+                    await asyncio.wait_for(writer.drain(), 0.5)
+                finally:
+                    unblock.set()
+        self.assertEqual(attempts.call_count, 1)
+        self.assertEqual(writer.metrics(), {"shutdown_unconfirmed": 2, "closed": 1})

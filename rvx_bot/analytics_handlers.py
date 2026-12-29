@@ -9,7 +9,8 @@ from telegram.constants import ChatType, MessageEntityType
 from telegram.ext import ContextTypes
 
 from .analytics_copy import SECTION_EXTRAS, STATS_COPY, StatsCopy
-from .analytics_store import ANALYTICS_STORE, CORE_SECTIONS, Report, Usage, record_event
+from .analytics_store import ANALYTICS_STORE, CORE_SECTIONS, Report, Usage
+from .analytics_writer import ANALYTICS_WRITER
 from .handlers import private_menu_message, render_menu, user_language
 from .locales import SECTION_LABELS, language_from_telegram
 
@@ -40,8 +41,8 @@ def _authorized(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 async def observe_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    store = context.bot_data.get(ANALYTICS_STORE)
-    if store is None or not _private_user(update):
+    writer = context.bot_data.get(ANALYTICS_WRITER)
+    if writer is None or not _private_user(update):
         return
     query = update.callback_query
     kind = None
@@ -66,7 +67,7 @@ async def observe_usage(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     else:
         return
     if kind is not None:
-        await record_event(store, update.effective_user.id, kind, ref)
+        writer.enqueue(update.effective_user.id, kind, ref)
 
 
 def _counts(usage: Usage, copy: StatsCopy, language: str) -> str:

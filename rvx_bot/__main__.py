@@ -17,7 +17,8 @@ from .alert_handlers import ALERT_PATTERN, alert_callback
 from .alert_store import AlertStore
 from .analytics_copy import STATS_COPY
 from .analytics_handlers import STATS_PATTERN, observe_usage, stats_callback, stats_command
-from .analytics_store import ANALYTICS_STORE, AnalyticsStore, purge_old_events
+from .analytics_store import ANALYTICS_STORE, AnalyticsStore
+from .analytics_writer import ANALYTICS_WRITER, AnalyticsWriter
 from .bookmark_handlers import BOOKMARK_PATTERN, bookmarks_callback
 from .bookmark_store import BookmarkStore
 from .calculator_handlers import CALCULATOR_PATTERN, calculator_callback
@@ -148,10 +149,12 @@ def build_application(settings: Settings) -> Application:
         except (sqlite3.Error, OSError, ValueError) as error:
             logger.warning("Analytics startup unavailable (%s)", type(error).__name__)
 
+    analytics_writer = AnalyticsWriter(analytics) if analytics is not None else None
+
     async def initialize(application: Application) -> None:
         await register_commands(application, settings.admin_user_id, settings.language_db.with_suffix(".stats-menu-owner"))
-        if analytics is not None:
-            application.bot_data["analytics_purge_task"] = asyncio.create_task(purge_old_events(analytics))
+        if analytics_writer is not None:
+            analytics_writer.start()
         calendar_client = httpx.AsyncClient(headers={"User-Agent": "RVX_AIBot/1.0 (public release calendar)"})
         calendar = MacroCalendar(calendar_client)
         application.bot_data["macro_calendar"] = calendar
@@ -175,7 +178,9 @@ def build_application(settings: Settings) -> Application:
             application.bot_data["news_explainer"] = GeminiNewsExplainer(client)
 
     async def stop_background_tasks(application: Application) -> None:
-        for key in ("macro_alert_monitor_task", "alert_monitor_task", "analytics_purge_task"):
+        if analytics_writer is not None:
+            await analytics_writer.close()
+        for key in ("macro_alert_monitor_task", "alert_monitor_task"):
             task = application.bot_data.pop(key, None)
             if task is not None:
                 task.cancel()
@@ -211,8 +216,9 @@ def build_application(settings: Settings) -> Application:
     if settings.admin_user_id is not None:
         application.bot_data["analytics_admin"] = settings.admin_user_id
         application.bot_data["analytics_test_ids"] = settings.analytics_test_ids | {settings.admin_user_id}
-    if analytics is not None:
+    if analytics_writer is not None:
         application.bot_data[ANALYTICS_STORE] = analytics
+        application.bot_data[ANALYTICS_WRITER] = analytics_writer
         application.add_handler(TypeHandler(Update, observe_usage), group=1)
     application.bot_data["bookmark_store"] = bookmarks
     application.bot_data["lesson_store"] = lessons
